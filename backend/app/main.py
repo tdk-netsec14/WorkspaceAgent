@@ -1,0 +1,41 @@
+from fastapi import FastAPI, HTTPException
+from sqlalchemy import text
+from sqlalchemy.exc import SQLAlchemyError
+
+from app.config import get_settings
+from app.db import engine
+
+
+settings = get_settings()
+
+app = FastAPI(
+    title="OpsGuard API",
+    description="Secure agentic workspace automation",
+    version="0.1.0",
+    docs_url="/docs" if settings.environment != "production" else None,
+    redoc_url=None,
+    openapi_url=(
+        "/openapi.json"
+        if settings.environment != "production"
+        else None
+    ),
+)
+
+
+@app.get("/api/health")
+def health():
+    return {"status": "ok"}
+
+
+@app.get("/api/ready")
+def readiness():
+    try:
+        with engine.connect() as connection:
+            connection.execute(text("SELECT 1"))
+    except SQLAlchemyError:
+        raise HTTPException(
+            status_code=503,
+            detail="Database unavailable",
+        )
+
+    return {"status": "ready"}
