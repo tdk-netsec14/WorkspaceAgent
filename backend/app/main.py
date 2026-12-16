@@ -9,7 +9,7 @@ from app.db import engine
 settings = get_settings()
 
 app = FastAPI(
-    title="OpsGuard API",
+    title="WorkspaceAgent API",
     description="Secure agentic workspace automation",
     version="0.1.0",
     docs_url="/docs" if settings.environment != "production" else None,

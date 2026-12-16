@@ -64,7 +64,7 @@ export default function App() {
           SECURE WORKSPACE AUTOMATION
         </span>
 
-        <h1>OpsGuard<span>.</span></h1>
+        <h1>WorkspaceAgent<span>.</span></h1>
 
         <p>
           Secure, policy-driven AI automation
@@ -95,7 +95,7 @@ export default function App() {
       </section>
 
       <footer>
-        OpsGuard v0.1.0 — Development environment
+        WorkspaceAgent from v0.1.0 — Development environment
       </footer>
     </main>
   );
