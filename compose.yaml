@@ -1,3 +1,5 @@
+name: opsguard
+
 services:
   db:
     image: postgres:16
