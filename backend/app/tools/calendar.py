@@ -1,8 +1,13 @@
+import httpx
 from datetime import datetime, timedelta, timezone
 from uuid import UUID
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from app.tools.google import GoogleAPIError, post_google_json
+from app.tools.google import (
+    GoogleAPIError,
+    get_google_access_token,
+    post_google_json,
+)
 
 
 def _utc(value: datetime) -> datetime:
@@ -189,3 +194,63 @@ def create_event(
         raise GoogleAPIError("GOOGLE_WRITE_UNKNOWN")
 
     return event_id
+
+def get_event(
+    owner_id: UUID,
+    generation: UUID,
+    action_id: UUID,
+) -> dict | None:
+    token = get_google_access_token(
+        owner_id,
+        generation,
+    )
+
+    try:
+        response = httpx.get(
+            (
+                "https://www.googleapis.com/calendar/v3/"
+                f"calendars/primary/events/{action_id.hex}"
+            ),
+            headers={
+                "Authorization": f"Bearer {token}"
+            },
+            params={
+                "fields": (
+                    "id,status,summary,start,end,"
+                    "attendees,attendeesOmitted,"
+                    "recurrence,recurringEventId,"
+                    "description,location,"
+                    "conferenceData,attachments"
+                ),
+            },
+            timeout=10,
+            follow_redirects=False,
+        )
+
+    except httpx.RequestError:
+        raise GoogleAPIError(
+            "CALENDAR_LOOKUP_FAILED"
+        ) from None
+
+    if response.status_code == 404:
+        return None
+
+    if not response.is_success:
+        raise GoogleAPIError(
+            "CALENDAR_LOOKUP_FAILED"
+        )
+
+    try:
+        data = response.json()
+
+    except ValueError:
+        raise GoogleAPIError(
+            "CALENDAR_LOOKUP_FAILED"
+        ) from None
+
+    if not isinstance(data, dict):
+        raise GoogleAPIError(
+            "CALENDAR_LOOKUP_FAILED"
+        )
+
+    return data

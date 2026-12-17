@@ -233,3 +233,15 @@ class ApprovalRequest(StrictModel):
         max_length=64,
         pattern=r"^[0-9a-f]{64}$",
     )
+
+class ManualReconciliationRequest(ApprovalRequest):
+    inspected: StrictBool
+
+    @model_validator(mode="after")
+    def require_inspection(self) -> Self:
+        if not self.inspected:
+            raise ValueError(
+                "Confirm manual inspection before acknowledging uncertainty"
+            )
+
+        return self
