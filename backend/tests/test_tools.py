@@ -1,3 +1,7 @@
+import base64
+from email import policy
+from email.parser import BytesParser
+
 from datetime import date, datetime, timedelta, timezone
 from unittest.mock import MagicMock
 from uuid import uuid4
@@ -12,7 +16,7 @@ from sqlalchemy import select
 
 from app.config import Settings
 from app.models import User, Integration
-from app.tools import google, sheets
+from app.tools import calendar, gmail, google, sheets
 from app.tools.analysis import analyse_tasks
 
 
@@ -361,3 +365,403 @@ def test_build_google_service(monkeypatch):
         )
 
     load.assert_called_once()
+
+@pytest.fixture
+def workspace_http(monkeypatch):
+    owner_id, generation = uuid4(), uuid4()
+
+    token = MagicMock(return_value="fake-access-token")
+    post = MagicMock()
+
+    monkeypatch.setattr(
+        google, "get_google_access_token", token
+    )
+    monkeypatch.setattr(google.httpx, "post", post)
+
+    return owner_id, generation, post
+
+
+def test_create_draft_plain_text_only(workspace_http):
+    owner, generation, post = workspace_http
+
+    post.return_value = httpx.Response(
+        200, json={"id": "draft-123"}
+    )
+
+    assert gmail.create_draft(
+        owner,
+        generation,
+        "reviewer@gmail.com",
+        "Task report",
+        "Two tasks overdue.",
+    ) == "draft-123"
+
+    post.assert_called_once()
+
+    assert post.call_args.args[0] == (
+        "https://gmail.googleapis.com/gmail/v1/users/me/drafts"
+    )
+
+    options = post.call_args.kwargs
+
+    assert options["headers"] == {
+        "Authorization": "Bearer fake-access-token"
+    }
+
+    assert options["follow_redirects"] is False
+
+    message = BytesParser(policy=policy.default).parsebytes(
+        base64.urlsafe_b64decode(
+            options["json"]["message"]["raw"]
+        )
+    )
+
+    assert message["To"] == "reviewer@gmail.com"
+    assert message["Subject"] == "Task report"
+    assert message.get_content().strip() == "Two tasks overdue."
+    assert message["Cc"] is None
+    assert message["Bcc"] is None
+    assert not message.is_multipart()
+    assert message.get_content_type() == "text/plain"
+
+
+@pytest.mark.parametrize("recipient,subject,body,error", [
+    (
+        "a@gmail.com, b@gmail.com",
+        "Report",
+        "Body",
+        "INVALID_RECIPIENT",
+    ),
+    (
+        "a@gmail.com",
+        "Report\r\nBcc: b@gmail.com",
+        "Body",
+        "INVALID_DRAFT_SUBJECT",
+    ),
+    (
+        "a@gmail.com",
+        "Report",
+        "",
+        "INVALID_DRAFT_BODY",
+    ),
+    (
+        "a@gmail.com",
+        "Report",
+        "x" * 4001,
+        "INVALID_DRAFT_BODY",
+    ),
+])
+def test_invalid_draft_blocked(
+    workspace_http, recipient, subject, body, error
+):
+    owner, generation, post = workspace_http
+
+    with pytest.raises(google.GoogleAPIError, match=error):
+        gmail.create_draft(
+            owner, generation, recipient, subject, body
+        )
+
+    post.assert_not_called()
+
+
+def availability_response(busy, errors=None):
+    calendar_data = {"busy": busy}
+
+    if errors is not None:
+        calendar_data["errors"] = errors
+
+    return {
+        "timeMin": "2030-01-02T09:00:00Z",
+        "timeMax": "2030-01-02T12:00:00Z",
+        "calendars": {"primary": calendar_data},
+    }
+
+
+def interval(start, end):
+    return {
+        "start": f"2030-01-02T{start}:00Z",
+        "end": f"2030-01-02T{end}:00Z",
+    }
+
+
+def check_test_window(owner, generation):
+    return calendar.check_availability(
+        owner,
+        generation,
+        datetime(2030, 1, 2, 9, tzinfo=timezone.utc),
+        datetime(2030, 1, 2, 12, tzinfo=timezone.utc),
+        30,
+        "Asia/Kolkata",
+    )
+
+
+def test_availability_merges_overlap(workspace_http):
+    owner, generation, post = workspace_http
+
+    post.return_value = httpx.Response(
+        200,
+        json=availability_response([
+            interval("09:30", "10:30"),
+            interval("08:30", "09:45"),
+            interval("11:00", "12:30"),
+        ]),
+    )
+
+    assert check_test_window(owner, generation) == {
+        "start": "2030-01-02T16:00:00+05:30",
+        "end": "2030-01-02T16:30:00+05:30",
+    }
+
+    post.assert_called_once()
+
+    assert post.call_args.args[0] == (
+        "https://www.googleapis.com/calendar/v3/freeBusy"
+    )
+
+    assert post.call_args.kwargs["json"]["items"] == [
+        {"id": "primary"}
+    ]
+
+
+def test_availability_no_slot(workspace_http):
+    owner, generation, post = workspace_http
+
+    post.return_value = httpx.Response(
+        200,
+        json=availability_response([
+            interval("09:00", "12:00"),
+        ]),
+    )
+
+    assert check_test_window(owner, generation) is None
+
+
+def test_availability_empty_calendar(workspace_http):
+    owner, generation, post = workspace_http
+
+    post.return_value = httpx.Response(
+        200,
+        json=availability_response([]),
+    )
+
+    assert check_test_window(owner, generation) == {
+        "start": "2030-01-02T14:30:00+05:30",
+        "end": "2030-01-02T15:00:00+05:30",
+    }
+
+
+@pytest.mark.parametrize("data", [
+    {},
+    availability_response(
+        [],
+        errors=[{"reason": "internalError"}],
+    ),
+    availability_response([
+        interval("11:00", "10:00"),
+    ]),
+])
+def test_invalid_availability_fails_closed(workspace_http, data):
+    owner, generation, post = workspace_http
+
+    post.return_value = httpx.Response(200, json=data)
+
+    with pytest.raises(
+        google.GoogleAPIError,
+        match="CALENDAR_AVAILABILITY_UNAVAILABLE",
+    ):
+        check_test_window(owner, generation)
+
+
+@pytest.mark.parametrize("hours,minutes,zone,error", [
+    (25, 30, "UTC", "INVALID_CALENDAR_WINDOW"),
+    (3, 5, "UTC", "INVALID_EVENT_DURATION"),
+    (3, 30, "Not/AZone", "INVALID_TIMEZONE"),
+])
+def test_invalid_calendar_request(
+    workspace_http, hours, minutes, zone, error
+):
+    owner, generation, post = workspace_http
+
+    start = datetime(
+        2030, 1, 2, 9, tzinfo=timezone.utc
+    )
+
+    with pytest.raises(google.GoogleAPIError, match=error):
+        calendar.check_availability(
+            owner,
+            generation,
+            start,
+            start + timedelta(hours=hours),
+            minutes,
+            zone,
+        )
+
+    post.assert_not_called()
+
+def test_create_event_deterministic_id(workspace_http):
+    owner, generation, post = workspace_http
+
+    action_id = uuid4()
+
+    post.return_value = httpx.Response(
+        200, json={"id": action_id.hex}
+    )
+
+    start = datetime(
+        2030, 1, 2, 9, tzinfo=timezone.utc
+    )
+
+    assert calendar.create_event(
+        owner,
+        generation,
+        action_id,
+        "Task review",
+        start,
+        start + timedelta(minutes=30),
+        "UTC",
+    ) == action_id.hex
+
+    post.assert_called_once()
+
+    assert post.call_args.args[0] == (
+        "https://www.googleapis.com/calendar/v3/"
+        "calendars/primary/events"
+    )
+
+    options = post.call_args.kwargs
+
+    assert options["params"] == {"sendUpdates": "none"}
+
+    assert options["json"] == {
+        "id": action_id.hex,
+        "summary": "Task review",
+        "start": {
+            "dateTime": "2030-01-02T09:00:00+00:00",
+            "timeZone": "UTC",
+        },
+        "end": {
+            "dateTime": "2030-01-02T09:30:00+00:00",
+            "timeZone": "UTC",
+        },
+    }
+
+
+@pytest.mark.parametrize("title,minutes,error", [
+    ("", 30, "INVALID_EVENT_TITLE"),
+    ("Task review", 5, "INVALID_EVENT_DURATION"),
+])
+def test_invalid_event_blocked(
+    workspace_http, title, minutes, error
+):
+    owner, generation, post = workspace_http
+
+    start = datetime(
+        2030, 1, 2, 9, tzinfo=timezone.utc
+    )
+
+    with pytest.raises(google.GoogleAPIError, match=error):
+        calendar.create_event(
+            owner,
+            generation,
+            uuid4(),
+            title,
+            start,
+            start + timedelta(minutes=minutes),
+            "UTC",
+        )
+
+    post.assert_not_called()
+
+
+def test_event_unexpected_id_is_unknown(workspace_http):
+    owner, generation, post = workspace_http
+
+    post.return_value = httpx.Response(
+        200, json={"id": "unexpected"}
+    )
+
+    start = datetime(
+        2030, 1, 2, 9, tzinfo=timezone.utc
+    )
+
+    with pytest.raises(
+        google.GoogleAPIError,
+        match="GOOGLE_WRITE_UNKNOWN",
+    ):
+        calendar.create_event(
+            owner,
+            generation,
+            uuid4(),
+            "Task review",
+            start,
+            start + timedelta(minutes=30),
+            "UTC",
+        )
+
+    post.assert_called_once()
+
+@pytest.mark.parametrize("status,error", [
+    (None, "GOOGLE_WRITE_UNKNOWN"),
+    (503, "GOOGLE_WRITE_UNKNOWN"),
+    (403, "GOOGLE_ACCESS_DENIED"),
+    (409, "GOOGLE_WRITE_UNKNOWN"),
+])
+def test_draft_failure_not_retried(workspace_http, status, error):
+    owner, generation, post = workspace_http
+
+    if status is None:
+        post.side_effect = httpx.ReadTimeout("provider details")
+    else:
+        post.return_value = httpx.Response(
+            status, text="provider details"
+        )
+
+    with pytest.raises(
+        google.GoogleAPIError, match=f"^{error}$"
+    ):
+        gmail.create_draft(
+            owner,
+            generation,
+            "reviewer@gmail.com",
+            "Report",
+            "Body",
+        )
+
+    post.assert_called_once()
+
+
+def test_malformed_success_is_unknown(workspace_http):
+    owner, generation, post = workspace_http
+
+    post.return_value = httpx.Response(
+        200, text="invalid JSON"
+    )
+
+    with pytest.raises(
+        google.GoogleAPIError,
+        match="GOOGLE_WRITE_UNKNOWN",
+    ):
+        gmail.create_draft(
+            owner,
+            generation,
+            "reviewer@gmail.com",
+            "Report",
+            "Body",
+        )
+
+    post.assert_called_once()
+
+
+def test_unknown_google_operation_blocked(workspace_http):
+    owner, generation, post = workspace_http
+
+    with pytest.raises(
+        google.GoogleAPIError,
+        match="GOOGLE_OPERATION_NOT_ALLOWED",
+    ):
+        google.post_google_json(
+            "send_email", owner, generation, {}
+        )
+
+    post.assert_not_called()
+
