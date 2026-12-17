@@ -1,102 +1,248 @@
 import { useEffect, useState } from "react";
+import {
+  checkService,
+  disconnect,
+  getAccount,
+  type Account,
+} from "./api";
 
-type Status = "checking" | "online" | "offline";
+type State =
+  | Account
+  | "checking"
+  | "signed-out"
+  | "unavailable";
 
-async function checkService(
-  path: string,
-  expected: string,
-  signal: AbortSignal
-): Promise<Status> {
-  try {
-    const response = await fetch(path, {
-      signal,
-      cache: "no-store",
-    });
+function Service({
+  name,
+  online,
+}: {
+  name: string;
+  online?: boolean;
+}) {
+  const label =
+    online === undefined
+      ? "Checking"
+      : online
+        ? "Online"
+        : "Offline";
 
-    if (!response.ok) {
-      return "offline";
-    }
-
-    const data = await response.json();
-
-    return data.status === expected
-      ? "online"
-      : "offline";
-  } catch {
-    return "offline";
-  }
+  return (
+    <div className="service">
+      {name}
+      <span className={label.toLowerCase()}>{label}</span>
+    </div>
+  );
 }
 
 export default function App() {
-  const [backend, setBackend] = useState<Status>("checking");
-  const [database, setDatabase] = useState<Status>("checking");
+  const [account, setAccount] = useState<State>("checking");
+  const [busy, setBusy] = useState(false);
+  const [backend, setBackend] = useState<boolean>();
+  const [database, setDatabase] = useState<boolean>();
+  const [notice, setNotice] = useState("");
+
+  const [callback] = useState(() =>
+    new URLSearchParams(location.search).get("auth")
+  );
 
   useEffect(() => {
-    const controller = new AbortController();
+    let active = true;
 
-    checkService(
-      "/api/health",
-      "ok",
-      controller.signal
-    ).then((status) => {
-      if (!controller.signal.aborted) {
-        setBackend(status);
+    const url = new URL(location.href);
+
+    if (url.searchParams.has("auth")) {
+      url.searchParams.delete("auth");
+      history.replaceState(history.state, "", url);
+    }
+
+    checkService("/api/health", "ok").then(
+      (ok) => active && setBackend(ok)
+    );
+
+    checkService("/api/ready", "ready").then(
+      (ok) => active && setDatabase(ok)
+    );
+
+    // Only the backend response establishes account state.
+    getAccount()
+      .then((user) => {
+        if (!active) return;
+
+        setAccount(user ?? "signed-out");
+
+        if (callback === "error") {
+          setNotice(
+            "Google sign-in did not finish. Review your account status and try again."
+          );
+        } else if (
+          callback === "connected" &&
+          !user?.connected
+        ) {
+          setNotice(
+            "The server could not confirm a Google connection. Please reconnect."
+          );
+        }
+      })
+      .catch(() => {
+        if (active) setAccount("unavailable");
+      });
+
+    function restore(event: PageTransitionEvent) {
+      if (event.persisted) location.reload();
+    }
+
+    window.addEventListener("pageshow", restore);
+
+    return () => {
+      active = false;
+      window.removeEventListener("pageshow", restore);
+    };
+  }, [callback]);
+
+  async function handleDisconnect() {
+    if (busy || typeof account === "string") return;
+
+    if (
+      !window.confirm(
+        "Remove the Google credentials saved by WorkspaceAgent and sign out?"
+      )
+    ) {
+      return;
+    }
+
+    setBusy(true);
+    setNotice("");
+
+    try {
+      const result = await disconnect();
+
+      if (result === "forbidden") {
+        setAccount("unavailable");
+        setNotice(
+          "Security check failed. Refresh the page before trying again."
+        );
+      } else {
+        setAccount("signed-out");
+
+        setNotice(
+          result === "done"
+            ? "Disconnected from WorkspaceAgent."
+            : "Your session expired. Sign in again to check your connection."
+        );
       }
-    });
+    } catch {
+      setAccount("unavailable");
+      setNotice(
+        "We could not confirm disconnection. Refresh to check your account."
+      );
+    } finally {
+      setBusy(false);
+    }
+  }
 
-    checkService(
-      "/api/ready",
-      "ready",
-      controller.signal
-    ).then((status) => {
-      if (!controller.signal.aborted) {
-        setDatabase(status);
-      }
-    });
-
-    return () => controller.abort();
-  }, []);
+  const user = typeof account === "object" ? account : null;
 
   return (
-    <main className="container">
-      <header className="header">
-        <span className="brand-label">
-          SECURE WORKSPACE AUTOMATION
-        </span>
+    <main>
+      <header>
+        <svg
+          viewBox="0 0 32 36"
+          width="32"
+          height="36"
+          aria-hidden="true"
+        >
+          <path d="M16 2 29 7v10q0 10-13 17Q3 27 3 17V7Z" />
+          <path d="m10 17 4 4 8-9" />
+        </svg>
 
-        <h1>WorkspaceAgent<span>.</span></h1>
-
-        <p>
-          Secure, policy-driven AI automation
-          with human approval.
-        </p>
+        WorkspaceAgent
       </header>
 
-      <section className="panel">
-        <h2>System status</h2>
+      <section aria-labelledby="account" aria-busy={busy}>
+        <p className="label">Google Workspace</p>
 
-        <p className="subtitle">
-          Infrastructure connectivity checks
-        </p>
+        <h1 id="account">
+          {user?.connected
+            ? "Account connected"
+            : account === "checking"
+              ? "Checking your account…"
+              : account === "unavailable"
+                ? "Account status unavailable"
+                : "Connect your account"}
+        </h1>
 
-        <div className="status-row">
-          <span>FastAPI Backend</span>
-          <span className={`status ${backend}`}>
-            {backend}
-          </span>
-        </div>
+        {notice && (
+          <p className="notice" role="status">
+            {notice}
+          </p>
+        )}
 
-        <div className="status-row">
-          <span>PostgreSQL Database</span>
-          <span className={`status ${database}`}>
-            {database}
-          </span>
-        </div>
+        {user && <p className="email">{user.email}</p>}
+
+        {account === "unavailable" && (
+          <button onClick={() => location.reload()}>
+            Refresh status
+          </button>
+        )}
+
+        {(user || account === "signed-out") && (
+          <>
+            <p>
+              WorkspaceAgent requests access to read Google
+              Sheets, check calendar availability, create Gmail
+              drafts and add calendar events.
+            </p>
+
+            <p>
+              Google grants broader permissions, including
+              sending email. WorkspaceAgent has no email
+              sending feature.
+            </p>
+
+            <div className="controls">
+              {!user?.connected && !busy && (
+                <a
+                  className="primary"
+                  href="/api/auth/google"
+                >
+                  {user
+                    ? "Reconnect Google account"
+                    : "Connect Google account"}
+                </a>
+              )}
+
+              {user && (
+                <button
+                  disabled={busy}
+                  onClick={handleDisconnect}
+                >
+                  {busy ? "Disconnecting…" : "Disconnect"}
+                </button>
+              )}
+            </div>
+
+            {user && (
+              <p className="fine">
+                Disconnect removes credentials from
+                WorkspaceAgent. To revoke access at Google,
+                visit{" "}
+                <a
+                  href="https://myaccount.google.com/connections"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >
+                  Google Account connections
+                </a>.
+              </p>
+            )}
+          </>
+        )}
       </section>
 
-      <footer>
-        WorkspaceAgent from v0.1.0 — Development environment
-      </footer>
+      <aside aria-label="System status">
+        <Service name="FastAPI backend" online={backend} />
+        <Service name="PostgreSQL database" online={database} />
+      </aside>
     </main>
   );
 }
