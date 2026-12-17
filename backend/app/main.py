@@ -4,6 +4,8 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from app.config import get_settings
 from app.db import engine
+from app.auth import router as auth_router
+from app.auth import account_router
 
 
 settings = get_settings()
@@ -20,7 +22,8 @@ app = FastAPI(
         else None
     ),
 )
-
+app.include_router(auth_router)
+app.include_router(account_router)
 
 @app.get("/api/health")
 def health():
