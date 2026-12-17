@@ -1,0 +1,696 @@
+import hashlib
+import json
+from contextlib import contextmanager
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta
+from uuid import UUID, uuid4
+
+from pydantic import ValidationError
+from sqlalchemy import func, select
+from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.orm import Session as DBSession
+
+from app.auth import AuthContext
+from app.db import SessionLocal
+from app.models import (
+    Action,
+    Approval,
+    Integration,
+    Session,
+    User,
+    Workflow,
+    utc_now,
+)
+from app.schemas import ApprovalRequest, DraftPayload, EventPayload
+from app.security.manifest import ActionManifest
+from app.security.policy import (
+    PolicyDenied,
+    ToolContext,
+    ToolResult,
+    validate_action_scope,
+)
+from app.tools import calendar, gmail
+from app.tools.google import GOOGLE_SCOPES, GoogleAPIError
+
+
+APPROVAL_TTL = timedelta(minutes=15)
+WRITABLE_WORKFLOW_STATES = {"COMPLETED", "PARTIAL"}
+
+
+class ApprovalError(Exception):
+    def __init__(self, code: str, status_code: int = 409):
+        super().__init__(code)
+        self.code = code
+        self.status_code = status_code
+
+
+@dataclass(frozen=True)
+class _Claim:
+    action_id: UUID
+    owner_id: UUID
+    generation: UUID
+    payload_hash: str
+    payload: DraftPayload | EventPayload = field(repr=False)
+
+
+@contextmanager
+def _transaction():
+    try:
+        with SessionLocal.begin() as db:
+            yield db
+
+    except SQLAlchemyError:
+        raise ApprovalError(
+            "APPROVAL_STORAGE_UNAVAILABLE", 503
+        ) from None
+
+
+def payload_hash(
+    action_id: UUID,
+    kind: str,
+    payload: dict,
+) -> str:
+    canonical = json.dumps(
+        {
+            "action_id": str(action_id),
+            "kind": kind,
+            "payload": payload,
+        },
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=False,
+        allow_nan=False,
+    )
+
+    return hashlib.sha256(
+        canonical.encode("utf-8")
+    ).hexdigest()
+
+
+def _lock_user(db: DBSession, owner_id: UUID) -> None:
+    user = db.scalar(
+        select(User.id)
+        .where(User.id == owner_id)
+        .with_for_update()
+    )
+
+    if user is None:
+        raise ApprovalError("AUTHENTICATION_REQUIRED", 401)
+
+
+def _lock_actor(db: DBSession, auth: AuthContext) -> None:
+    _lock_user(db, auth.user_id)
+
+    session = db.scalar(
+        select(Session.id).where(
+            Session.id == auth.session_id,
+            Session.user_id == auth.user_id,
+            Session.csrf_hash == auth.csrf_hash,
+            Session.expires_at > func.clock_timestamp(),
+        )
+    )
+
+    if session is None:
+        raise ApprovalError("AUTHENTICATION_REQUIRED", 401)
+
+
+def _get_action(
+    db: DBSession,
+    owner_id: UUID,
+    action_id: UUID,
+) -> Action:
+    action = db.scalar(
+        select(Action)
+        .where(
+            Action.id == action_id,
+            Action.owner_id == owner_id,
+        )
+        .with_for_update()
+    )
+
+    if action is None:
+        raise ApprovalError("ACTION_NOT_FOUND", 404)
+
+    return action
+
+
+def _get_workflow(
+    db: DBSession,
+    owner_id: UUID,
+    workflow_id: UUID,
+) -> Workflow:
+    workflow = db.scalar(
+        select(Workflow)
+        .where(
+            Workflow.id == workflow_id,
+            Workflow.owner_id == owner_id,
+        )
+        .with_for_update()
+    )
+
+    if workflow is None:
+        raise ApprovalError("WORKFLOW_NOT_FOUND", 404)
+
+    return workflow
+
+
+def _require_integration(
+    db: DBSession,
+    workflow: Workflow,
+) -> None:
+    integration = db.scalar(
+        select(Integration)
+        .where(
+            Integration.user_id == workflow.owner_id,
+            Integration.generation
+            == workflow.integration_generation,
+            Integration.is_active.is_(True),
+            Integration.encrypted_tokens.is_not(None),
+            Integration.encrypted_tokens != "",
+        )
+        .with_for_update()
+    )
+
+    if integration is None:
+        raise ApprovalError("RECONNECT_REQUIRED")
+
+    scopes = integration.granted_scopes
+
+    if (
+        not isinstance(scopes, list)
+        or not all(isinstance(scope, str) for scope in scopes)
+        or not set(GOOGLE_SCOPES).issubset(scopes)
+    ):
+        raise ApprovalError("MISSING_GOOGLE_SCOPES")
+
+
+def _manifest(workflow: Workflow) -> ActionManifest:
+    try:
+        return ActionManifest.model_validate(
+            workflow.manifest
+        )
+
+    except ValidationError:
+        raise ApprovalError("INVALID_MANIFEST") from None
+
+
+def _validated_payload(
+    manifest: ActionManifest,
+    kind: str,
+    payload: dict,
+) -> DraftPayload | EventPayload:
+    try:
+        return validate_action_scope(manifest, kind, payload)
+
+    except PolicyDenied as exc:
+        raise ApprovalError(str(exc)) from None
+
+
+def _require_hash(action: Action, expected: str) -> None:
+    try:
+        actual = payload_hash(
+            action.id,
+            action.kind,
+            action.payload,
+        )
+
+    except (TypeError, ValueError, UnicodeError):
+        raise ApprovalError("PAYLOAD_MISMATCH") from None
+
+    if actual != action.payload_hash or actual != expected:
+        raise ApprovalError("PAYLOAD_MISMATCH")
+
+
+def stage_action(
+    context: ToolContext,
+    result: ToolResult,
+) -> Action:
+    proposal = result.proposal
+
+    if result.result != {"status": "PROPOSAL_READY"}:
+        raise ApprovalError("INVALID_PROPOSAL")
+
+    if isinstance(proposal, DraftPayload):
+        kind, tool = "GMAIL_DRAFT", "propose_draft"
+
+    elif isinstance(proposal, EventPayload):
+        kind, tool = "CALENDAR_EVENT", "propose_event"
+
+    else:
+        raise ApprovalError("INVALID_PROPOSAL")
+
+    if tool not in context.completed:
+        raise ApprovalError("INVALID_PROPOSAL")
+
+    with _transaction() as db:
+        _lock_user(db, context.owner_id)
+
+        workflow = _get_workflow(
+            db,
+            context.owner_id,
+            context.workflow_id,
+        )
+
+        _require_integration(db, workflow)
+        manifest = _manifest(workflow)
+
+        if (
+            workflow.status != "RUNNING"
+            or workflow.integration_generation != context.generation
+            or manifest != context.manifest
+        ):
+            raise ApprovalError("WORKFLOW_SCOPE_CHANGED")
+
+        payload = proposal.model_dump(mode="json")
+
+        _validated_payload(manifest, kind, payload)
+
+        now = utc_now()
+        expires_at = now + APPROVAL_TTL
+
+        if isinstance(proposal, EventPayload):
+            if (proposal.start, proposal.end) != context.slot:
+                raise ApprovalError("SLOT_MISMATCH")
+
+            expires_at = min(expires_at, proposal.start)
+
+        if expires_at <= now:
+            raise ApprovalError("PROPOSAL_EXPIRED")
+
+        existing = db.scalar(
+            select(Action.id).where(
+                Action.workflow_id == workflow.id,
+                Action.kind == kind,
+            )
+        )
+
+        if existing is not None:
+            raise ApprovalError("ACTION_ALREADY_EXISTS")
+
+        action_id = uuid4()
+
+        action = Action(
+            id=action_id,
+            workflow_id=workflow.id,
+            owner_id=context.owner_id,
+            kind=kind,
+            payload=payload,
+            payload_hash=payload_hash(
+                action_id, kind, payload
+            ),
+            status="PENDING",
+            expires_at=expires_at,
+        )
+
+        db.add(action)
+        db.flush()
+
+    return action
+
+
+def _require_execution_scope(
+    db: DBSession,
+    action: Action,
+) -> tuple[Workflow, DraftPayload | EventPayload]:
+    workflow = _get_workflow(
+        db,
+        action.owner_id,
+        action.workflow_id,
+    )
+
+    if workflow.status not in WRITABLE_WORKFLOW_STATES:
+        raise ApprovalError("WORKFLOW_NOT_READY")
+
+    _require_integration(db, workflow)
+
+    payload = _validated_payload(
+        _manifest(workflow),
+        action.kind,
+        action.payload,
+    )
+
+    if payload.model_dump(mode="json") != action.payload:
+        raise ApprovalError("PAYLOAD_MISMATCH")
+
+    return workflow, payload
+
+
+def _record_decision(
+    auth: AuthContext,
+    action_id: UUID,
+    request: ApprovalRequest,
+    *,
+    approve: bool,
+) -> tuple[Action, _Claim | None]:
+    with _transaction() as db:
+        _lock_actor(db, auth)
+
+        action = _get_action(
+            db,
+            auth.user_id,
+            action_id,
+        )
+
+        if action.status != "PENDING":
+            raise ApprovalError("ACTION_NOT_PENDING")
+
+        _require_hash(action, request.payload_hash)
+
+        now = utc_now()
+
+        if action.expires_at <= now:
+            action.status = "EXPIRED"
+            action.error_code = "APPROVAL_EXPIRED"
+
+            return action, None
+
+        if not approve:
+            action.status = "REJECTED"
+
+            db.add(Approval(
+                action_id=action.id,
+                actor_id=auth.user_id,
+                decision="REJECTED",
+                payload_hash=action.payload_hash,
+            ))
+
+            return action, None
+
+        workflow, payload = _require_execution_scope(
+            db,
+            action,
+        )
+
+        executing = db.scalar(
+            select(Action.id)
+            .where(
+                Action.owner_id == auth.user_id,
+                Action.status == "EXECUTING",
+            )
+            .limit(1)
+        )
+
+        if executing is not None:
+            raise ApprovalError("ACTION_IN_PROGRESS")
+
+        unresolved = db.scalar(
+            select(Action.id)
+            .where(
+                Action.owner_id == auth.user_id,
+                Action.kind == action.kind,
+                Action.status == "UNKNOWN",
+                Action.reconciled_at.is_(None),
+            )
+            .limit(1)
+        )
+
+        if unresolved is not None:
+            raise ApprovalError("UNRESOLVED_ACTION")
+
+        if (
+            isinstance(payload, EventPayload)
+            and payload.start <= now
+        ):
+            action.status = "STALE"
+            action.error_code = "SLOT_IN_PAST"
+
+            return action, None
+
+        action.status = "EXECUTING"
+        action.claimed_at = now
+
+        db.add(Approval(
+            action_id=action.id,
+            actor_id=auth.user_id,
+            decision="APPROVED",
+            payload_hash=action.payload_hash,
+        ))
+
+        claim = _Claim(
+            action.id,
+            auth.user_id,
+            workflow.integration_generation,
+            action.payload_hash,
+            payload,
+        )
+
+    return action, claim
+
+
+def reject_action(
+    auth: AuthContext,
+    action_id: UUID,
+    request: ApprovalRequest,
+) -> Action:
+    action, _ = _record_decision(
+        auth,
+        action_id,
+        request,
+        approve=False,
+    )
+
+    return action
+
+
+def _verify_claim(
+    auth: AuthContext,
+    claim: _Claim,
+) -> None:
+    with _transaction() as db:
+        _lock_actor(db, auth)
+
+        action = _get_action(
+            db,
+            claim.owner_id,
+            claim.action_id,
+        )
+
+        if (
+            auth.user_id != claim.owner_id
+            or action.status != "EXECUTING"
+        ):
+            raise ApprovalError("ACTION_STATE_CHANGED")
+
+        _require_hash(action, claim.payload_hash)
+
+        approval = db.scalar(
+            select(Approval.id).where(
+                Approval.action_id == action.id,
+                Approval.actor_id == claim.owner_id,
+                Approval.decision == "APPROVED",
+                Approval.payload_hash == claim.payload_hash,
+            )
+        )
+
+        if approval is None:
+            raise ApprovalError("APPROVAL_REQUIRED")
+
+        workflow, payload = _require_execution_scope(
+            db,
+            action,
+        )
+
+        if (
+            workflow.integration_generation != claim.generation
+            or payload != claim.payload
+        ):
+            raise ApprovalError("WORKFLOW_SCOPE_CHANGED")
+
+        now = utc_now()
+
+        if action.expires_at <= now:
+            raise ApprovalError("APPROVAL_EXPIRED")
+
+        if (
+            isinstance(payload, EventPayload)
+            and payload.start <= now
+        ):
+            raise ApprovalError("SLOT_IN_PAST")
+
+
+def _finish(
+    claim: _Claim,
+    status: str,
+    error_code: str | None = None,
+    provider_id: str | None = None,
+) -> Action:
+    with _transaction() as db:
+        _lock_user(db, claim.owner_id)
+
+        action = _get_action(
+            db,
+            claim.owner_id,
+            claim.action_id,
+        )
+
+        if action.status != "EXECUTING":
+            raise ApprovalError("ACTION_STATE_CHANGED")
+
+        _require_hash(action, claim.payload_hash)
+
+        action.status = status
+        action.error_code = error_code
+        action.provider_id = provider_id
+
+    return action
+
+
+def _slot_is_free(
+    claim: _Claim,
+    payload: EventPayload,
+) -> bool:
+    minutes = int(
+        (payload.end - payload.start).total_seconds() / 60
+    )
+
+    slot = calendar.check_availability(
+        claim.owner_id,
+        claim.generation,
+        payload.start,
+        payload.end,
+        minutes,
+        payload.timezone,
+    )
+
+    if slot is None:
+        return False
+
+    try:
+        start = datetime.fromisoformat(slot["start"])
+        end = datetime.fromisoformat(slot["end"])
+
+    except (KeyError, ValueError, TypeError):
+        raise GoogleAPIError(
+            "CALENDAR_AVAILABILITY_UNAVAILABLE"
+        ) from None
+
+    return start == payload.start and end == payload.end
+
+
+DEFINITE_WRITE_FAILURES = frozenset({
+    "GOOGLE_REQUEST_REJECTED",
+    "RECONNECT_REQUIRED",
+    "GOOGLE_ACCESS_DENIED",
+    "GOOGLE_RESOURCE_NOT_FOUND",
+    "GOOGLE_RATE_LIMITED",
+    "GOOGLE_REFRESH_FAILED",
+    "INVALID_REFRESH_RESPONSE",
+    "CREDENTIAL_STORE_UNAVAILABLE",
+})
+
+
+def _execute(
+    auth: AuthContext,
+    claim: _Claim,
+) -> Action:
+    payload = claim.payload
+
+    try:
+        _verify_claim(auth, claim)
+        available = True
+
+        if isinstance(payload, EventPayload):
+            available = _slot_is_free(claim, payload)
+
+            if available:
+                _verify_claim(auth, claim)
+
+    except ApprovalError as exc:
+        return _finish(claim, "STALE", exc.code)
+
+    except Exception:
+        return _finish(
+            claim,
+            "FAILED",
+            "PRE_EXECUTION_CHECK_FAILED",
+        )
+
+    if not available:
+        return _finish(
+            claim,
+            "STALE",
+            "SLOT_NO_LONGER_AVAILABLE",
+        )
+
+    try:
+        if isinstance(payload, DraftPayload):
+            provider_id = gmail.create_draft(
+                claim.owner_id,
+                claim.generation,
+                payload.recipient,
+                payload.subject,
+                payload.body,
+            )
+
+        else:
+            provider_id = calendar.create_event(
+                claim.owner_id,
+                claim.generation,
+                claim.action_id,
+                payload.title,
+                payload.start,
+                payload.end,
+                payload.timezone,
+            )
+
+    except GoogleAPIError as exc:
+        if str(exc) in DEFINITE_WRITE_FAILURES:
+            return _finish(
+                claim,
+                "FAILED",
+                str(exc),
+            )
+
+        return _finish(
+            claim,
+            "UNKNOWN",
+            "GOOGLE_WRITE_UNKNOWN",
+        )
+
+    except Exception:
+        return _finish(
+            claim,
+            "UNKNOWN",
+            "GOOGLE_WRITE_UNKNOWN",
+        )
+
+    if (
+        not isinstance(provider_id, str)
+        or not 1 <= len(provider_id) <= 255
+        or not provider_id.isprintable()
+        or not provider_id.strip()
+        or (
+            isinstance(payload, EventPayload)
+            and provider_id != claim.action_id.hex
+        )
+    ):
+        return _finish(
+            claim,
+            "UNKNOWN",
+            "GOOGLE_WRITE_UNKNOWN",
+        )
+
+    return _finish(
+        claim,
+        "SUCCEEDED",
+        provider_id=provider_id,
+    )
+
+
+def approve_action(
+    auth: AuthContext,
+    action_id: UUID,
+    request: ApprovalRequest,
+) -> Action:
+    action, claim = _record_decision(
+        auth,
+        action_id,
+        request,
+        approve=True,
+    )
+
+    if claim is None:
+        return action
+
+    # Approval and execution claim have committed before provider I/O.
+    return _execute(auth, claim)
