@@ -1,0 +1,434 @@
+import json
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
+from uuid import UUID
+from zoneinfo import ZoneInfo
+
+from pydantic import ValidationError
+from sqlalchemy import select
+from sqlalchemy.exc import SQLAlchemyError
+
+from app.agent.registry import REGISTRY
+from app.db import SessionLocal
+from app.models import Integration, Workflow
+from app.schemas import (
+    DraftPayload,
+    EventPayload,
+    StrictModel,
+    UTCDateTime,
+)
+from app.security.manifest import ActionManifest
+from app.tools import calendar, sheets
+from app.tools.analysis import analyse_tasks
+from app.tools.google import GOOGLE_SCOPES, GoogleAPIError
+from app.tools.sheets import TaskRow
+
+
+class PolicyDenied(Exception):
+    pass
+
+
+@dataclass
+class ToolContext:
+    workflow_id: UUID
+    owner_id: UUID
+    generation: UUID
+    manifest: ActionManifest = field(repr=False)
+    tasks: list[TaskRow] | None = field(default=None, repr=False)
+    slot: tuple[datetime, datetime] | None = None
+    completed: set[str] = field(default_factory=set)
+
+
+@dataclass(frozen=True)
+class ToolResult:
+    result: dict
+    proposal: DraftPayload | EventPayload | None = field(
+        default=None,
+        repr=False,
+    )
+
+
+def _load_scope(
+    workflow_id: UUID,
+    owner_id: UUID,
+) -> tuple[UUID, ActionManifest]:
+    try:
+        with SessionLocal() as db:
+            row = db.execute(
+                select(
+                    Workflow.integration_generation,
+                    Workflow.manifest,
+                    Integration.granted_scopes,
+                )
+                .select_from(Workflow)
+                .join(
+                    Integration,
+                    Integration.user_id == Workflow.owner_id,
+                )
+                .where(
+                    Workflow.id == workflow_id,
+                    Workflow.owner_id == owner_id,
+                    Workflow.status == "RUNNING",
+                    Integration.is_active.is_(True),
+                    Integration.generation
+                    == Workflow.integration_generation,
+                    Integration.encrypted_tokens.is_not(None),
+                    Integration.encrypted_tokens != "",
+                )
+            ).one_or_none()
+
+        if row is None:
+            raise PolicyDenied("WORKFLOW_NOT_AUTHORIZED")
+
+        generation, snapshot, scopes = row
+
+        if (
+            not isinstance(scopes, list)
+            or not all(isinstance(scope, str) for scope in scopes)
+            or not set(GOOGLE_SCOPES).issubset(scopes)
+        ):
+            raise PolicyDenied("MISSING_GOOGLE_SCOPES")
+
+        return generation, ActionManifest.model_validate(snapshot)
+
+    except SQLAlchemyError:
+        raise PolicyDenied("POLICY_STORAGE_UNAVAILABLE") from None
+
+    except ValidationError:
+        raise PolicyDenied("INVALID_MANIFEST") from None
+
+
+def load_context(
+    workflow_id: UUID,
+    owner_id: UUID,
+) -> ToolContext:
+    generation, manifest = _load_scope(workflow_id, owner_id)
+
+    return ToolContext(
+        workflow_id,
+        owner_id,
+        generation,
+        manifest,
+    )
+
+
+def _unique_object(pairs: list[tuple[str, object]]) -> dict:
+    result = {}
+
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("Duplicate JSON key")
+
+        result[key] = value
+
+    return result
+
+
+def _validate_arguments(
+    schema: type[StrictModel],
+    arguments: str,
+) -> StrictModel:
+    if not isinstance(arguments, str) or len(arguments) > 64_000:
+        raise PolicyDenied("INVALID_ARGUMENTS")
+
+    try:
+        data = json.loads(
+            arguments,
+            object_pairs_hook=_unique_object,
+        )
+
+        return schema.model_validate(data)
+
+    except (ValueError, TypeError, RecursionError):
+        raise PolicyDenied("INVALID_ARGUMENTS") from None
+
+
+class _Slot(StrictModel):
+    start: UTCDateTime
+    end: UTCDateTime
+
+
+def _validate_event_window(
+    manifest: ActionManifest,
+    start: datetime,
+    end: datetime,
+) -> None:
+    if (
+        manifest.window_start is None
+        or manifest.window_end is None
+        or manifest.duration_minutes is None
+        or start < manifest.window_start
+        or end > manifest.window_end
+        or end - start
+        != timedelta(minutes=manifest.duration_minutes)
+    ):
+        raise PolicyDenied("EVENT_OUT_OF_SCOPE")
+
+
+def validate_action_scope(
+    manifest: ActionManifest,
+    kind: str,
+    payload: dict,
+) -> DraftPayload | EventPayload:
+    try:
+        if kind == "GMAIL_DRAFT":
+            if "propose_draft" not in manifest.allowed_tools:
+                raise PolicyDenied("ACTION_NOT_ALLOWED")
+
+            draft = DraftPayload.model_validate(payload)
+
+            if draft.recipient != manifest.recipient:
+                raise PolicyDenied("RECIPIENT_OUT_OF_SCOPE")
+
+            return draft
+
+        if kind == "CALENDAR_EVENT":
+            if "propose_event" not in manifest.allowed_tools:
+                raise PolicyDenied("ACTION_NOT_ALLOWED")
+
+            event = EventPayload.model_validate(payload)
+
+            if (
+                manifest.calendar_id != event.calendar_id
+                or manifest.timezone != event.timezone
+            ):
+                raise PolicyDenied("EVENT_OUT_OF_SCOPE")
+
+            _validate_event_window(
+                manifest,
+                event.start,
+                event.end,
+            )
+
+            return event
+
+        raise PolicyDenied("ACTION_NOT_ALLOWED")
+
+    except ValidationError:
+        raise PolicyDenied("INVALID_ACTION_PAYLOAD") from None
+
+
+def _run_tool(
+    context: ToolContext,
+    name: str,
+    args: StrictModel,
+    now: datetime,
+) -> ToolResult:
+    manifest = context.manifest
+
+    if name == "read_sheet":
+        context.tasks = sheets.read_sheet(
+            context.owner_id,
+            context.generation,
+            manifest.sheet_id,
+        )
+
+        return ToolResult({
+            "status": "OK",
+            "data": {"row_count": len(context.tasks)},
+        })
+
+    if name == "analyse_tasks":
+        if context.tasks is None:
+            raise PolicyDenied("PREREQUISITE_MISSING")
+
+        today = now.astimezone(
+            ZoneInfo(manifest.timezone)
+        ).date()
+
+        summary = analyse_tasks(context.tasks, today)
+
+        return ToolResult({
+            "status": "OK",
+            "data": summary,
+            "data_is_untrusted": True,
+        })
+
+    if name == "check_availability":
+        if manifest.window_start <= now:
+            raise PolicyDenied("CALENDAR_WINDOW_IN_PAST")
+
+        slot = calendar.check_availability(
+            context.owner_id,
+            context.generation,
+            manifest.window_start,
+            manifest.window_end,
+            manifest.duration_minutes,
+            manifest.timezone,
+        )
+
+        context.slot = None
+
+        if slot is not None:
+            try:
+                candidate = _Slot.model_validate(slot)
+
+                _validate_event_window(
+                    manifest,
+                    candidate.start,
+                    candidate.end,
+                )
+
+            except (ValidationError, PolicyDenied):
+                raise GoogleAPIError(
+                    "CALENDAR_AVAILABILITY_UNAVAILABLE"
+                ) from None
+
+            context.slot = (
+                candidate.start,
+                candidate.end,
+            )
+
+            zone = ZoneInfo(manifest.timezone)
+
+            slot = {
+                "start": candidate.start.astimezone(
+                    zone
+                ).isoformat(),
+                "end": candidate.end.astimezone(
+                    zone
+                ).isoformat(),
+            }
+
+        return ToolResult({
+            "status": "OK",
+            "data": {"slot": slot},
+        })
+
+    if name == "propose_draft":
+        payload = validate_action_scope(
+            manifest,
+            "GMAIL_DRAFT",
+            {
+                **args.model_dump(mode="json"),
+                "recipient": manifest.recipient,
+            },
+        )
+
+        return ToolResult(
+            {"status": "PROPOSAL_READY"},
+            payload,
+        )
+
+    if name == "propose_event":
+        if context.slot is None:
+            raise PolicyDenied("NO_AVAILABLE_SLOT")
+
+        payload = validate_action_scope(
+            manifest,
+            "CALENDAR_EVENT",
+            {
+                **args.model_dump(mode="json"),
+                "calendar_id": manifest.calendar_id,
+                "timezone": manifest.timezone,
+            },
+        )
+
+        if (payload.start, payload.end) != context.slot:
+            raise PolicyDenied("SLOT_MISMATCH")
+
+        if payload.start <= now:
+            raise PolicyDenied("SLOT_IN_PAST")
+
+        return ToolResult(
+            {"status": "PROPOSAL_READY"},
+            payload,
+        )
+
+    raise PolicyDenied("TOOL_NOT_ALLOWED")
+
+
+SAFE_READ_ERRORS = frozenset({
+    "RECONNECT_REQUIRED",
+    "CREDENTIAL_STORE_UNAVAILABLE",
+    "GOOGLE_REFRESH_FAILED",
+    "INVALID_REFRESH_RESPONSE",
+    "GOOGLE_ACCESS_DENIED",
+    "GOOGLE_RATE_LIMITED",
+    "GOOGLE_RESOURCE_NOT_FOUND",
+    "GOOGLE_REQUEST_REJECTED",
+    "SHEET_LAYOUT_UNAVAILABLE",
+    "SHEET_NOT_FOUND",
+    "INVALID_SHEET_HEADERS",
+    "SHEET_TOO_LARGE",
+    "INVALID_TASK_ROW",
+    "TASK_FIELD_TOO_LONG",
+    "INVALID_TASK_STATUS",
+    "INVALID_DUE_DATE",
+    "INVALID_SHEET_RESPONSE",
+    "CALENDAR_AVAILABILITY_UNAVAILABLE",
+})
+
+
+def dispatch_tool(
+    context: ToolContext,
+    name: str,
+    arguments: str,
+    *,
+    now: datetime | None = None,
+) -> ToolResult:
+    try:
+        if (
+            not isinstance(name, str)
+            or name not in REGISTRY
+            or name not in context.manifest.allowed_tools
+        ):
+            raise PolicyDenied("TOOL_NOT_ALLOWED")
+
+        spec = REGISTRY[name]
+
+        args = _validate_arguments(
+            spec.schema,
+            arguments,
+        )
+
+        generation, manifest = _load_scope(
+            context.workflow_id,
+            context.owner_id,
+        )
+
+        if (
+            generation != context.generation
+            or manifest != context.manifest
+        ):
+            raise PolicyDenied("WORKFLOW_SCOPE_CHANGED")
+
+        if not set(spec.requires).issubset(context.completed):
+            raise PolicyDenied("PREREQUISITE_MISSING")
+
+        if name in context.completed:
+            raise PolicyDenied("TOOL_ALREADY_COMPLETED")
+
+        now = now if now is not None else datetime.now(timezone.utc)
+
+        if now.utcoffset() is None:
+            raise PolicyDenied("INVALID_CLOCK")
+
+        result = _run_tool(
+            context,
+            name,
+            args,
+            now,
+        )
+
+        context.completed.add(name)
+
+        return result
+
+    except PolicyDenied as exc:
+        return ToolResult({
+            "status": "BLOCKED",
+            "reason_code": str(exc),
+        })
+
+    except GoogleAPIError as exc:
+        code = (
+            str(exc)
+            if str(exc) in SAFE_READ_ERRORS
+            else "GOOGLE_READ_FAILED"
+        )
+
+        return ToolResult({
+            "status": "FAILED",
+            "reason_code": code,
+        })

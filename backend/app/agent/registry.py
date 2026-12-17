@@ -1,0 +1,85 @@
+from dataclasses import dataclass
+from types import MappingProxyType
+from typing import Literal
+
+from app.schemas import (
+    DraftArguments,
+    EmptyArguments,
+    EventArguments,
+    StrictModel,
+)
+from app.security.manifest import ActionManifest, ToolName
+
+
+@dataclass(frozen=True)
+class ToolSpec:
+    description: str
+    schema: type[StrictModel]
+    kind: Literal["read", "local", "proposal"]
+    requires: tuple[ToolName, ...] = ()
+
+
+REGISTRY = MappingProxyType({
+    "read_sheet": ToolSpec(
+        "Read the confirmed task spreadsheet. Returns the row count.",
+        EmptyArguments,
+        "read",
+    ),
+    "analyse_tasks": ToolSpec(
+        "Calculate task statistics and overdue tasks from the successful sheet read.",
+        EmptyArguments,
+        "local",
+        ("read_sheet",),
+    ),
+    "check_availability": ToolSpec(
+        "Find the first free meeting slot in the confirmed primary calendar window.",
+        EmptyArguments,
+        "read",
+    ),
+    "propose_draft": ToolSpec(
+        "Propose a plain-text email draft for the confirmed recipient. Requires approval.",
+        DraftArguments,
+        "proposal",
+        ("analyse_tasks",),
+    ),
+    "propose_event": ToolSpec(
+        "Propose a calendar block using the exact available start and end. Requires approval.",
+        EventArguments,
+        "proposal",
+        ("check_availability",),
+    ),
+})
+
+
+def model_tools(manifest: ActionManifest) -> list[dict]:
+    tools = []
+
+    for name in manifest.allowed_tools:
+        spec = REGISTRY[name]
+        schema = spec.schema.model_json_schema()
+        properties = schema["properties"]
+
+        # Advertise a minimal strict-compatible schema; enforce all constraints locally.
+        if any(
+            field.get("type") != "string"
+            for field in properties.values()
+        ):
+            raise ValueError("Unsupported tool argument schema")
+
+        tools.append({
+            "type": "function",
+            "name": name,
+            "description": spec.description,
+            "strict": True,
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    field: {"type": "string"}
+                    for field in properties
+                },
+                "required": list(properties),
+                "additionalProperties": False,
+            },
+        })
+
+    return tools
