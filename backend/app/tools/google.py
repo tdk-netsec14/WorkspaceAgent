@@ -1,3 +1,15 @@
+from uuid import UUID, uuid4
+
+import httplib2
+from google.oauth2.credentials import Credentials
+from google_auth_httplib2 import AuthorizedHttp
+from googleapiclient.discovery import build
+from sqlalchemy import select
+from sqlalchemy.exc import SQLAlchemyError
+
+from app.db import SessionLocal
+from app.models import Integration
+
 import base64
 import hashlib
 import hmac
@@ -16,7 +28,7 @@ from google.auth.exceptions import GoogleAuthError
 from google.auth.transport.requests import Request
 from google.oauth2 import id_token
 
-from app.config import Settings
+from app.config import Settings, get_settings
 
 
 GOOGLE_AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth"
@@ -298,3 +310,193 @@ def exchange_google_code(
         scopes=tuple(sorted(granted_scopes)),
         encrypted_tokens=encrypted,
     )
+
+class GoogleAPIError(Exception):
+    pass
+
+
+def refresh_google_tokens(
+    tokens: dict[str, str],
+    scopes: set[str],
+    settings: Settings,
+) -> tuple[dict[str, str], set[str]]:
+
+    try:
+        response = httpx.post(
+            GOOGLE_TOKEN_URL,
+            data={
+                "client_id": settings.google_client_id,
+                "client_secret": (
+                    settings.google_client_secret.get_secret_value()
+                ),
+                "refresh_token": tokens["refresh_token"],
+                "grant_type": "refresh_token",
+            },
+            timeout=10.0,
+            follow_redirects=False,
+        )
+
+        data = response.json()
+
+    except (httpx.HTTPError, ValueError):
+        raise GoogleAPIError("GOOGLE_REFRESH_FAILED") from None
+
+    if (
+        response.status_code == 400
+        and isinstance(data, dict)
+        and data.get("error") == "invalid_grant"
+    ):
+        raise GoogleAPIError("RECONNECT_REQUIRED")
+
+    if not response.is_success or not isinstance(data, dict):
+        raise GoogleAPIError("GOOGLE_REFRESH_FAILED")
+
+    access_token = data.get("access_token")
+
+    refresh_token = data.get(
+        "refresh_token",
+        tokens["refresh_token"],
+    )
+
+    expires_in = data.get("expires_in")
+    token_type = data.get("token_type")
+
+    if (
+        not isinstance(access_token, str) or not access_token
+        or not isinstance(refresh_token, str) or not refresh_token
+        or type(expires_in) is not int
+        or not 60 < expires_in <= 86400
+        or not isinstance(token_type, str)
+        or token_type.casefold() != "bearer"
+    ):
+        raise GoogleAPIError("INVALID_REFRESH_RESPONSE")
+
+    if "scope" in data:
+        if not isinstance(data["scope"], str):
+            raise GoogleAPIError("INVALID_REFRESH_RESPONSE")
+
+        scopes = normalize_scopes(data["scope"])
+
+    if not set(GOOGLE_SCOPES).issubset(scopes):
+        raise GoogleAPIError("RECONNECT_REQUIRED")
+
+    expiry = datetime.now(timezone.utc) + timedelta(
+        seconds=expires_in
+    )
+
+    return {
+        "access_token": access_token,
+        "refresh_token": refresh_token,
+        "expires_at": expiry.isoformat(),
+    }, scopes
+
+def get_google_access_token(
+    owner_id: UUID,
+    generation: UUID,
+) -> str:
+
+    settings = get_settings()
+
+    try:
+        check_google_settings(settings)
+
+        with SessionLocal() as db:
+            integration = db.scalar(
+                select(Integration)
+                .where(
+                    Integration.user_id == owner_id,
+                    Integration.generation == generation,
+                    Integration.is_active.is_(True),
+                )
+                .with_for_update()
+            )
+
+            if integration is None or not integration.encrypted_tokens:
+                raise GoogleAPIError("RECONNECT_REQUIRED")
+
+            scopes = set(integration.granted_scopes)
+
+            if not set(GOOGLE_SCOPES).issubset(scopes):
+                raise GoogleAPIError("RECONNECT_REQUIRED")
+
+            tokens = decrypt_tokens(
+                integration.encrypted_tokens,
+                settings,
+            )
+
+            expiry = datetime.fromisoformat(
+                tokens["expires_at"]
+            )
+
+            if expiry <= datetime.now(timezone.utc) + timedelta(seconds=60):
+                try:
+                    tokens, scopes = refresh_google_tokens(
+                        tokens, scopes, settings
+                    )
+
+                except GoogleAPIError as exc:
+                    if str(exc) == "RECONNECT_REQUIRED":
+                        integration.is_active = False
+                        integration.encrypted_tokens = None
+                        integration.granted_scopes = []
+                        integration.generation = uuid4()
+
+                        db.commit()
+
+                    raise
+
+                integration.encrypted_tokens = encrypt_tokens(
+                    tokens, settings
+                )
+
+                integration.granted_scopes = sorted(scopes)
+
+                db.commit()
+
+            return tokens["access_token"]
+
+    except (SQLAlchemyError, OAuthError):
+        raise GoogleAPIError(
+            "CREDENTIAL_STORE_UNAVAILABLE"
+        ) from None
+
+def build_google_service(
+    name: str,
+    owner_id: UUID,
+    generation: UUID,
+):
+    versions = {
+        "sheets": "v4",
+        "calendar": "v3",
+        "gmail": "v1",
+    }
+
+    if name not in versions:
+        raise GoogleAPIError("GOOGLE_SERVICE_NOT_ALLOWED")
+
+    token = get_google_access_token(
+        owner_id, generation
+    )
+
+    transport = httplib2.Http(timeout=10)
+    transport.follow_redirects = False
+
+    authorized = AuthorizedHttp(
+        Credentials(token=token),
+        http=transport,
+        max_refresh_attempts=0,
+    )
+
+    try:
+        return build(
+            name,
+            versions[name],
+            http=authorized,
+            cache_discovery=False,
+            static_discovery=True,
+            num_retries=0,
+        )
+
+    except Exception:
+        transport.close()
+        raise
