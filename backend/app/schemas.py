@@ -245,3 +245,52 @@ class ManualReconciliationRequest(ApprovalRequest):
             )
 
         return self
+
+class ActionView(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: UUID
+    workflow_id: UUID
+    kind: str
+    payload: dict
+    payload_hash: str
+    status: str
+    expires_at: datetime
+    claimed_at: datetime | None
+    provider_id: str | None
+    error_code: str | None
+    reconciled_at: datetime | None
+    created_at: datetime
+    updated_at: datetime
+
+
+class AuditView(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    event: str
+    action_id: UUID | None
+    tool_name: str | None
+    reason_code: str | None
+    latency_ms: int | None
+    details: dict
+    created_at: datetime
+
+
+class WorkflowSummary(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: UUID
+    request_id: UUID
+    request: str
+    status: str
+    created_at: datetime
+    updated_at: datetime
+
+
+class WorkflowDetail(WorkflowSummary):
+    manifest: dict
+    result: dict | None
+    actions: list[ActionView]
+    audit_events: list[AuditView]
+    audit_events_truncated: bool

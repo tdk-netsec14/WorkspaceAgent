@@ -744,7 +744,9 @@ def test_disconnect_stale_session(
     assert db.execute.call_count == 3
 
     db.commit.assert_not_called()
-    db.rollback.assert_called_once()
+
+    # Authentication cleanup and stale-session rollback.
+    assert db.rollback.call_count == 2
 
 @pytest.fixture
 def pg_auth(postgres_sessions, settings, monkeypatch):

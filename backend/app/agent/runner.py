@@ -8,7 +8,8 @@ from sqlalchemy.exc import SQLAlchemyError
 from app.agent import llm
 from app.agent.registry import REGISTRY, model_tools
 from app.db import SessionLocal
-from app.models import Workflow
+from app.models import User, Workflow
+from app.security.audit import record_event
 from app.security import approvals, policy
 
 
@@ -22,6 +23,10 @@ class RunnerError(Exception):
 
 
 def _lock_workflow(db, workflow_id: UUID, owner_id: UUID) -> Workflow:
+    db.scalar(select(User.id).where(
+        User.id == owner_id,
+    ).with_for_update())
+
     workflow = db.scalar(select(Workflow).where(
         Workflow.id == workflow_id,
         Workflow.owner_id == owner_id,
@@ -38,26 +43,76 @@ def _start(workflow_id: UUID, owner_id: UUID, result: dict) -> str:
     try:
         with SessionLocal.begin() as db:
             workflow = _lock_workflow(db, workflow_id, owner_id)
+
             if workflow.result is not None:
                 raise RunnerError("WORKFLOW_ALREADY_STARTED")
 
             request = workflow.request
             workflow.result = result
 
+            record_event(
+                db, "WORKFLOW_STARTED", owner_id,
+                workflow_id=workflow_id, status="RUNNING",
+            )
+
         return request
+
     except SQLAlchemyError:
         raise RunnerError("RUNNER_STORAGE_UNAVAILABLE") from None
 
 
-def _persist(workflow_id: UUID, owner_id: UUID, result: dict,
-             status: str = "RUNNING") -> Workflow:
+def _persist(
+    workflow_id: UUID,
+    owner_id: UUID,
+    result: dict,
+    status: str = "RUNNING",
+    *,
+    step: dict | None = None,
+) -> Workflow:
     try:
         with SessionLocal.begin() as db:
             workflow = _lock_workflow(db, workflow_id, owner_id)
             workflow.result = result
             workflow.status = status
 
+            if step is not None:
+                record_event(
+                    db, "TOOL_RESULT", owner_id,
+                    workflow_id=workflow_id,
+                    tool_name=step["tool"],
+                    status=step["status"],
+                    reason_code=step["reason_code"],
+                    latency_ms=step["latency_ms"],
+                )
+
+            if status != "RUNNING":
+                record_event(
+                    db, "WORKFLOW_FINISHED", owner_id,
+                    workflow_id=workflow_id,
+                    status=status,
+                    reason_code=result["stop_reason"],
+                )
+
         return workflow
+
+    except SQLAlchemyError:
+        raise RunnerError("RUNNER_STORAGE_UNAVAILABLE") from None
+
+def _record_requested(
+    workflow_id: UUID,
+    owner_id: UUID,
+    tool_name: str,
+) -> None:
+    try:
+        with SessionLocal.begin() as db:
+            _lock_workflow(db, workflow_id, owner_id)
+
+            record_event(
+                db, "TOOL_REQUESTED", owner_id,
+                workflow_id=workflow_id,
+                tool_name=tool_name,
+            )
+
     except SQLAlchemyError:
         raise RunnerError("RUNNER_STORAGE_UNAVAILABLE") from None
 
@@ -127,6 +182,14 @@ def run_workflow(workflow_id: UUID, owner_id: UUID) -> Workflow:
                 break
             seen_calls.add(call.call_id)
 
+            tool_name = (
+             call.name
+             if isinstance(call.name, str) and call.name in REGISTRY
+             else "unknown"
+            )
+
+            _record_requested(workflow_id, owner_id, tool_name)
+
             started = monotonic()
             tool_result = policy.dispatch_tool(context, call.name, call.arguments)
             output = tool_result.result
@@ -147,13 +210,15 @@ def run_workflow(workflow_id: UUID, owner_id: UUID) -> Workflow:
                     result["availability"] = output["data"]
 
             result["steps"].append({
-                "tool": call.name if isinstance(call.name, str)
-                and call.name in REGISTRY else "unknown",
+                "tool": tool_name,
                 "status": output["status"],
                 "reason_code": output.get("reason_code"),
                 "latency_ms": round((monotonic() - started) * 1000),
             })
-            _persist(workflow_id, owner_id, result)
+            _persist(
+            workflow_id, owner_id, result,
+            step=result["steps"][-1],
+                )
 
             # Replay complete response items, including reasoning items, in memory.
             items.extend(response.output)

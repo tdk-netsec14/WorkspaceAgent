@@ -6,6 +6,7 @@ from app.config import get_settings
 from app.db import engine
 from app.auth import router as auth_router
 from app.auth import account_router
+from app.workflows import router as workflow_router
 
 
 settings = get_settings()
@@ -24,6 +25,7 @@ app = FastAPI(
 )
 app.include_router(auth_router)
 app.include_router(account_router)
+app.include_router(workflow_router)
 
 @app.get("/api/health")
 def health():
