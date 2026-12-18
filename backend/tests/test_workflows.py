@@ -1,0 +1,728 @@
+import json
+from concurrent.futures import ThreadPoolExecutor
+from datetime import timedelta
+from threading import Event
+from types import SimpleNamespace
+from unittest.mock import MagicMock
+from uuid import UUID, uuid4
+
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy import select, update
+from sqlalchemy.exc import SQLAlchemyError
+
+from app import auth, main, workflows
+from app.agent import llm, runner
+from app.config import Settings, get_settings
+from app.db import get_db
+from app.models import (
+    Action, Approval, AuditEvent, Integration,
+    Session, User, Workflow, utc_now,
+)
+from app.security import approvals, policy
+from app.tools import calendar, gmail, google, sheets
+
+
+ORIGIN = "http://localhost:5173"
+
+
+def call(name, args=None):
+    item = SimpleNamespace(
+        type="function_call",
+        name=name,
+        call_id=str(uuid4()),
+        arguments=json.dumps(args or {}),
+    )
+    return SimpleNamespace(
+        status="completed", output=[item], output_text="",
+    )
+
+
+def final():
+    return SimpleNamespace(
+        status="completed", output=[], output_text="Plan ready.",
+    )
+
+
+@pytest.fixture
+def case(postgres_sessions, monkeypatch):
+    owner, generation = uuid4(), uuid4()
+
+    settings = Settings(
+        _env_file=None,
+        environment="test",
+        database_url="postgresql+psycopg://test:test@localhost/test",
+        app_origin=ORIGIN,
+        demo_allowed_email="tester@gmail.com",
+    )
+
+    token, csrf = google.generate_token(), google.generate_token()
+
+    with postgres_sessions.begin() as db:
+        db.add(User(
+            id=owner, google_sub=str(owner),
+            email=settings.demo_allowed_email,
+        ))
+        db.flush()
+
+        db.add(Session(
+            user_id=owner,
+            token_hash=google.hash_token(token),
+            csrf_hash=google.hash_token(csrf),
+            expires_at=utc_now() + timedelta(hours=1),
+        ))
+
+        db.add(Integration(
+            user_id=owner,
+            generation=generation,
+            encrypted_tokens="test-token",
+            granted_scopes=list(google.GOOGLE_SCOPES),
+            is_active=True,
+        ))
+
+    def test_db():
+        with postgres_sessions() as db:
+            yield db
+
+    monkeypatch.setitem(
+        main.app.dependency_overrides, get_db, test_db,
+    )
+    monkeypatch.setitem(
+        main.app.dependency_overrides, get_settings, lambda: settings,
+    )
+
+    for module in (workflows, runner, approvals, policy):
+        monkeypatch.setattr(module, "SessionLocal", postgres_sessions)
+
+    model = MagicMock(return_value=final())
+    read = MagicMock(return_value=[])
+
+    start = (utc_now() + timedelta(days=1)).replace(
+        second=0, microsecond=0,
+    )
+    end = start + timedelta(minutes=30)
+
+    slot = {
+        "start": start.isoformat(),
+        "end": end.isoformat(),
+    }
+
+    free = MagicMock(return_value=slot)
+    draft = MagicMock(return_value="draft-test")
+
+    event = MagicMock(
+        side_effect=lambda owner, generation, action, *args: action.hex,
+    )
+    forbidden = MagicMock(
+        side_effect=AssertionError("Live Google forbidden"),
+    )
+
+    monkeypatch.setattr(llm, "request_model", model)
+    monkeypatch.setattr(sheets, "read_sheet", read)
+    monkeypatch.setattr(calendar, "check_availability", free)
+    monkeypatch.setattr(gmail, "create_draft", draft)
+    monkeypatch.setattr(calendar, "create_event", event)
+    monkeypatch.setattr(calendar, "get_event", forbidden)
+    monkeypatch.setattr(google, "get_google_access_token", forbidden)
+    monkeypatch.setattr(calendar, "get_google_access_token", forbidden)
+
+    body = {
+        "request_id": str(uuid4()),
+        "request": "Analyse synthetic tasks.",
+        "confirmed": True,
+        "sheet_url": "https://docs.google.com/spreadsheets/d/demo_sheet/edit",
+        "timezone": "UTC",
+    }
+
+    with TestClient(main.app, base_url=ORIGIN) as client:
+        client.cookies.set(auth.SESSION_COOKIE, token)
+        client.cookies.set(auth.CSRF_COOKIE, csrf)
+
+        yield SimpleNamespace(
+            client=client,
+            owner=owner,
+            body=body,
+            slot=slot,
+            headers={
+                "Origin": ORIGIN,
+                "X-CSRF-Token": csrf,
+            },
+            model=model,
+            read=read,
+            free=free,
+            draft=draft,
+            event=event,
+        )
+
+
+def post(c, path="/api/workflows", body=None):
+    return c.client.post(
+        path,
+        json=c.body if body is None else body,
+        headers=c.headers,
+    )
+
+
+def create(c):
+    response = post(c)
+    assert response.status_code == 201, response.text
+    return response.json()
+
+
+def propose(c, *, event=False):
+    if event:
+        c.body.update(
+            allow_event=True,
+            window_start=c.slot["start"],
+            window_end=(
+                utc_now() + timedelta(days=1, hours=2)
+            ).isoformat(),
+            duration_minutes=30,
+        )
+
+        c.model.side_effect = [
+            call("check_availability"),
+            call("propose_event", {
+                "title": "Review",
+                **c.slot,
+            }),
+            final(),
+        ]
+
+    else:
+        c.body.update(
+            allow_draft=True,
+            recipient="reviewer@gmail.com",
+        )
+
+        c.model.side_effect = [
+            call("read_sheet"),
+            call("analyse_tasks"),
+            call("propose_draft", {
+                "subject": "Report",
+                "body": "Private draft text",
+            }),
+            final(),
+        ]
+
+    result = create(c)
+    return result, result["actions"][0]
+
+
+def decide(c, action, operation="approve"):
+    return post(
+        c,
+        f'/api/actions/{action["id"]}/{operation}',
+        {"payload_hash": action["payload_hash"]},
+    )
+
+
+def test_requires_authentication(case):
+    case.client.cookies.clear()
+
+    assert case.client.get("/api/workflows").status_code == 401
+    assert post(case).status_code == 401
+    case.model.assert_not_called()
+
+
+@pytest.mark.parametrize("headers", [
+    {},
+    {"Origin": "https://attacker.example"},
+])
+def test_requires_csrf(case, headers):
+    request = case.client.post(
+        "/api/workflows", json=case.body, headers=headers,
+    )
+
+    assert request.status_code == 403
+    case.model.assert_not_called()
+
+
+def test_validation_does_not_echo_input(case):
+    case.body["invalid_secret"] = "SECRET-VALUE"
+
+    response = post(case)
+
+    assert response.status_code == 422
+    assert response.json() == {"detail": "INVALID_REQUEST"}
+    assert "SECRET-VALUE" not in response.text
+    assert response.headers["cache-control"] == "no-store"
+
+
+def test_create_detail_list_and_audit(case, postgres_sessions):
+    case.model.side_effect = [
+        call("read_sheet"),
+        call("analyse_tasks"),
+        final(),
+    ]
+
+    result = create(case)
+
+    assert result["status"] == "COMPLETED"
+    assert result["actions"] == []
+    assert result["result"]["analysis"]["total"] == 0
+
+    assert result["manifest"]["allowed_tools"] == [
+        "read_sheet", "analyse_tasks",
+    ]
+
+    assert [e["event"] for e in result["audit_events"]] == [
+        "WORKFLOW_CREATED",
+        "WORKFLOW_STARTED",
+        "TOOL_REQUESTED",
+        "TOOL_RESULT",
+        "TOOL_REQUESTED",
+        "TOOL_RESULT",
+        "WORKFLOW_FINISHED",
+    ]
+
+    assert result["audit_events_truncated"] is False
+
+    response = case.client.get(f'/api/workflows/{result["id"]}')
+
+    assert response.json() == result
+    assert response.headers["cache-control"] == "no-store"
+
+    history = case.client.get("/api/workflows?limit=1").json()
+
+    assert history[0]["id"] == result["id"]
+    assert "result" not in history[0]
+    assert "encrypted_tokens" not in response.text
+
+    with postgres_sessions() as db:
+        assert len(db.scalars(select(AuditEvent)).all()) == 7
+
+
+def test_replay_does_not_run_again_and_conflicting_id_is_rejected(case):
+    first = create(case)
+
+    again = post(case)
+
+    assert again.status_code == 200
+    assert again.json()["id"] == first["id"]
+    case.model.assert_called_once()
+
+    case.body["request"] = "Different request."
+    conflict = post(case)
+
+    assert conflict.status_code == 409
+    assert conflict.json()["detail"] == "REQUEST_ID_CONFLICT"
+
+
+def test_concurrent_create_and_single_running(case):
+    entered, release = Event(), Event()
+
+    def wait_for_model(*args):
+        entered.set()
+        assert release.wait(5)
+        return final()
+
+    case.model.side_effect = wait_for_model
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first = pool.submit(post, case)
+
+        try:
+            assert entered.wait(5)
+
+            again = post(case)
+
+            assert again.status_code == 200
+            assert again.json()["status"] == "RUNNING"
+
+            conflict = post(case, body={
+                **case.body,
+                "request_id": str(uuid4()),
+            })
+
+            assert conflict.status_code == 409
+            assert conflict.json()["detail"] == "WORKFLOW_IN_PROGRESS"
+
+        finally:
+            release.set()
+
+        assert first.result(timeout=5).status_code == 201
+
+    case.model.assert_called_once()
+
+
+def test_start_rate_limit_does_not_count_replay(case, monkeypatch):
+    monkeypatch.setattr(workflows, "MAX_STARTS_PER_MINUTE", 1)
+
+    create(case)
+
+    assert post(case).status_code == 200
+
+    response = post(case, body={
+        **case.body,
+        "request_id": str(uuid4()),
+    })
+
+    assert response.status_code == 429
+    assert response.headers["retry-after"] == "60"
+    case.model.assert_called_once()
+
+
+def test_disconnected_integration(case, postgres_sessions):
+    with postgres_sessions.begin() as db:
+        db.execute(update(Integration).where(
+            Integration.user_id == case.owner,
+        ).values(is_active=False))
+
+    response = post(case)
+
+    assert response.status_code == 409
+    assert response.json()["detail"] == "RECONNECT_REQUIRED"
+    case.model.assert_not_called()
+
+
+def test_other_owner_cannot_read_or_approve(case, postgres_sessions):
+    result, action = propose(case)
+
+    other = uuid4()
+    token, csrf = google.generate_token(), google.generate_token()
+
+    with postgres_sessions.begin() as db:
+        db.add(User(
+            id=other,
+            google_sub=str(other),
+            email="tester@gmail.com",
+        ))
+        db.flush()
+
+        db.add(Session(
+            user_id=other,
+            token_hash=google.hash_token(token),
+            csrf_hash=google.hash_token(csrf),
+            expires_at=utc_now() + timedelta(hours=1),
+        ))
+
+    case.client.cookies.set(auth.SESSION_COOKIE, token)
+    case.client.cookies.set(auth.CSRF_COOKIE, csrf)
+    case.headers["X-CSRF-Token"] = csrf
+
+    assert case.client.get("/api/workflows").json() == []
+
+    assert case.client.get(
+        f'/api/workflows/{result["id"]}',
+    ).status_code == 404
+
+    assert decide(case, action).status_code == 404
+    assert decide(case, action, "reject").status_code == 404
+
+    case.draft.assert_not_called()
+
+
+def test_approval_commits_before_google_and_cannot_replay(
+    case, postgres_sessions,
+):
+    result, action = propose(case)
+    case.draft.assert_not_called()
+
+    def provider(*args):
+        with postgres_sessions() as db:
+            saved = db.get(Action, UUID(action["id"]))
+
+            decision = db.scalar(select(Approval).where(
+                Approval.action_id == saved.id,
+            ))
+
+            event = db.scalar(select(AuditEvent).where(
+                AuditEvent.action_id == saved.id,
+                AuditEvent.event == "ACTION_APPROVED",
+            ))
+
+            assert saved.status == "EXECUTING"
+            assert decision.decision == "APPROVED"
+            assert event is not None
+
+        return "draft-test"
+
+    case.draft.side_effect = provider
+
+    response = decide(case, action)
+
+    assert response.status_code == 200
+    assert response.json()["status"] == "SUCCEEDED"
+    assert decide(case, action).status_code == 409
+
+    case.draft.assert_called_once()
+
+    detail = case.client.get(
+        f'/api/workflows/{result["id"]}',
+    ).json()
+
+    assert detail["actions"][0]["status"] == "SUCCEEDED"
+
+    events = [
+        e for e in detail["audit_events"]
+        if e["action_id"] == action["id"]
+    ]
+
+    assert [e["event"] for e in events] == [
+        "ACTION_STAGED",
+        "ACTION_APPROVED",
+        "ACTION_FINISHED",
+    ]
+
+    assert "Private draft text" not in json.dumps(
+        detail["audit_events"],
+    )
+
+
+def test_hash_tampering_and_rejection(case):
+    result, action = propose(case)
+
+    response = post(
+        case,
+        f'/api/actions/{action["id"]}/approve',
+        {"payload_hash": "0" * 64},
+    )
+
+    assert response.status_code == 409
+    assert response.json()["detail"] == "PAYLOAD_MISMATCH"
+
+    assert decide(
+        case, action, "reject",
+    ).json()["status"] == "REJECTED"
+
+    assert decide(case, action).status_code == 409
+
+    case.draft.assert_not_called()
+
+    detail = case.client.get(
+        f'/api/workflows/{result["id"]}',
+    ).json()
+
+    assert any(
+        e["event"] == "ACTION_REJECTED"
+        for e in detail["audit_events"]
+    )
+
+
+def test_blocked_tool_audit_excludes_raw_model_arguments(case):
+    case.model.side_effect = [
+        call("secret-unknown-tool", {
+            "secret": "SECRET-MODEL-ARGUMENT",
+        }),
+        final(),
+    ]
+
+    result = create(case)
+
+    assert result["status"] == "FAILED"
+
+    event = next(
+        e for e in result["audit_events"]
+        if e["event"] == "TOOL_RESULT"
+    )
+
+    assert event["tool_name"] == "unknown"
+    assert event["reason_code"] == "TOOL_NOT_ALLOWED"
+    assert event["details"] == {"status": "BLOCKED"}
+
+    assert "SECRET-MODEL-ARGUMENT" not in json.dumps(
+        result["audit_events"],
+    )
+
+    assert "secret-unknown-tool" not in json.dumps(
+        result["audit_events"],
+    )
+
+
+def test_stale_workflow_recovery_preserves_pending_but_blocks_approval(
+    case, postgres_sessions,
+):
+    result, action = propose(case)
+    workflow_id = UUID(result["id"])
+
+    path = f"/api/workflows/{workflow_id}/recover"
+
+    assert post(case, path, {}).status_code == 409
+
+    with postgres_sessions.begin() as db:
+        db.execute(update(Workflow).where(
+            Workflow.id == workflow_id,
+        ).values(
+            status="RUNNING",
+            updated_at=utc_now() - timedelta(minutes=6),
+        ))
+
+    recovered = post(case, path, {})
+
+    assert recovered.status_code == 200
+    assert recovered.json()["status"] == "INTERRUPTED"
+    assert recovered.json()["actions"][0]["status"] == "PENDING"
+
+    assert (
+        recovered.json()["audit_events"][-1]["event"]
+        == "WORKFLOW_INTERRUPTED"
+    )
+
+    assert decide(case, action).status_code == 409
+
+    case.draft.assert_not_called()
+
+    assert decide(
+        case, action, "reject",
+    ).json()["status"] == "REJECTED"
+
+
+def test_stale_execution_recovery_and_acknowledgement(
+    case, postgres_sessions, monkeypatch,
+):
+    result, action = propose(case)
+
+    monkeypatch.setattr(approvals, "_execute", MagicMock(
+        side_effect=approvals.ApprovalError(
+            "APPROVAL_STORAGE_UNAVAILABLE", 503,
+        ),
+    ))
+
+    assert decide(case, action).status_code == 503
+
+    with postgres_sessions.begin() as db:
+        db.execute(update(Action).where(
+            Action.id == UUID(action["id"]),
+        ).values(
+            claimed_at=utc_now() - timedelta(minutes=6),
+        ))
+
+    response = post(case, "/api/actions/recover", {})
+
+    assert response.json() == {"recovered": 1}
+
+    detail = case.client.get(
+        f'/api/workflows/{result["id"]}',
+    ).json()
+
+    assert detail["actions"][0]["status"] == "UNKNOWN"
+
+    response = post(
+        case,
+        f'/api/actions/{action["id"]}/acknowledge-unknown',
+        {
+            "payload_hash": action["payload_hash"],
+            "inspected": True,
+        },
+    )
+
+    assert response.status_code == 200
+    assert response.json()["status"] == "UNKNOWN"
+    assert response.json()["reconciled_at"] is not None
+
+    case.draft.assert_not_called()
+
+    detail = case.client.get(
+        f'/api/workflows/{result["id"]}',
+    ).json()
+
+    assert detail["audit_events"][-1]["event"] == "ACTION_ACKNOWLEDGED"
+
+
+def test_calendar_reconciliation(case, monkeypatch):
+    result, action = propose(case, event=True)
+
+    case.event.side_effect = google.GoogleAPIError(
+        "GOOGLE_WRITE_UNKNOWN",
+    )
+
+    assert decide(case, action).json()["status"] == "UNKNOWN"
+
+    lookup = MagicMock(return_value={
+        "id": UUID(action["id"]).hex,
+        "status": "confirmed",
+        "summary": action["payload"]["title"],
+        "start": {"dateTime": action["payload"]["start"]},
+        "end": {"dateTime": action["payload"]["end"]},
+    })
+
+    monkeypatch.setattr(calendar, "get_event", lookup)
+
+    response = decide(case, action, "reconcile-calendar")
+
+    assert response.status_code == 200
+    assert response.json()["status"] == "SUCCEEDED"
+
+    lookup.assert_called_once()
+    case.event.assert_called_once()
+
+    detail = case.client.get(
+        f'/api/workflows/{result["id"]}',
+    ).json()
+
+    assert detail["audit_events"][-1]["event"] == "ACTION_RECONCILED"
+
+
+def test_audit_failure_rolls_back_approval_claim(
+    case, postgres_sessions, monkeypatch,
+):
+    _, action = propose(case)
+
+    monkeypatch.setattr(
+        approvals, "record_event",
+        MagicMock(side_effect=SQLAlchemyError()),
+    )
+
+    response = decide(case, action)
+
+    assert response.status_code == 503
+    case.draft.assert_not_called()
+
+    with postgres_sessions() as db:
+        assert db.get(
+            Action, UUID(action["id"]),
+        ).status == "PENDING"
+
+        assert db.scalar(select(Approval.id)) is None
+
+
+def test_action_mutations_require_csrf_and_do_not_accept_payload(case):
+    _, action = propose(case)
+
+    path = f'/api/actions/{action["id"]}/approve'
+    body = {"payload_hash": action["payload_hash"]}
+
+    assert case.client.post(path, json=body).status_code == 403
+
+    assert post(case, path, {
+        **body,
+        "recipient": "attacker@example.com",
+    }).status_code == 422
+
+    case.draft.assert_not_called()
+
+
+def test_creation_audit_failure_rolls_back_workflow(
+    case, postgres_sessions, monkeypatch,
+):
+    monkeypatch.setattr(
+        workflows,
+        "record_event",
+        MagicMock(side_effect=SQLAlchemyError()),
+    )
+
+    assert post(case).status_code == 503
+
+    case.model.assert_not_called()
+
+    with postgres_sessions() as db:
+        assert db.scalar(select(Workflow.id)) is None
+
+
+def test_actions_are_authoritative_even_if_result_checkpoint_is_missing(
+    case, postgres_sessions,
+):
+    result, action = propose(case)
+
+    with postgres_sessions.begin() as db:
+        db.execute(update(Workflow).where(
+            Workflow.id == UUID(result["id"]),
+        ).values(result=None))
+
+    detail = case.client.get(
+        f'/api/workflows/{result["id"]}',
+    ).json()
+
+    assert detail["result"] is None
+    assert detail["actions"][0]["id"] == action["id"]

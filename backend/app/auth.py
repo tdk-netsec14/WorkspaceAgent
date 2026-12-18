@@ -447,6 +447,8 @@ def require_session(
             503, "Authentication unavailable"
         ) from None
 
+    db.rollback()
+
     if row is None:
         raise auth_error(
             401, "Authentication required"

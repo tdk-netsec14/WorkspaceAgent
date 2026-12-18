@@ -1,3 +1,4 @@
+from app.security.audit import record_event
 import hashlib
 import json
 from contextlib import contextmanager
@@ -69,6 +70,14 @@ def _transaction():
             "APPROVAL_STORAGE_UNAVAILABLE", 503
         ) from None
 
+def _audit_action(db: DBSession, action: Action, event: str) -> None:
+    record_event(
+        db, event, action.owner_id,
+        workflow_id=action.workflow_id,
+        action_id=action.id,
+        status=action.status,
+        reason_code=action.error_code,
+    )
 
 def payload_hash(
     action_id: UUID,
@@ -309,6 +318,7 @@ def stage_action(
 
         db.add(action)
         db.flush()
+        _audit_action(db, action, "ACTION_STAGED")
 
     return action
 
@@ -366,7 +376,7 @@ def _record_decision(
         if action.expires_at <= now:
             action.status = "EXPIRED"
             action.error_code = "APPROVAL_EXPIRED"
-
+            _audit_action(db, action, "ACTION_EXPIRED")
             return action, None
 
         if not approve:
@@ -379,6 +389,7 @@ def _record_decision(
                 payload_hash=action.payload_hash,
             ))
 
+            _audit_action(db, action, "ACTION_REJECTED")
             return action, None
 
         workflow, payload = _require_execution_scope(
@@ -412,13 +423,10 @@ def _record_decision(
         if unresolved is not None:
             raise ApprovalError("UNRESOLVED_ACTION")
 
-        if (
-            isinstance(payload, EventPayload)
-            and payload.start <= now
-        ):
+        if isinstance(payload, EventPayload) and payload.start <= now:
             action.status = "STALE"
             action.error_code = "SLOT_IN_PAST"
-
+            _audit_action(db, action, "ACTION_STALE")
             return action, None
 
         action.status = "EXECUTING"
@@ -430,6 +438,8 @@ def _record_decision(
             decision="APPROVED",
             payload_hash=action.payload_hash,
         ))
+
+        _audit_action(db, action, "ACTION_APPROVED")
 
         claim = _Claim(
             action.id,
@@ -536,6 +546,7 @@ def _finish(
         action.status = status
         action.error_code = error_code
         action.provider_id = provider_id
+        _audit_action(db, action, "ACTION_FINISHED")
 
     return action
 
@@ -722,8 +733,9 @@ def recover_stale_executions(
         ).all()
 
         for action in actions:
-            action.status = "UNKNOWN"
-            action.error_code = "EXECUTION_UNCONFIRMED"
+         action.status = "UNKNOWN"
+         action.error_code = "EXECUTION_UNCONFIRMED"
+         _audit_action(db, action, "ACTION_RECOVERED")
 
         return len(actions)
 
@@ -891,6 +903,7 @@ def reconcile_calendar(
                 if event is None
                 else "CALENDAR_EVENT_MISMATCH"
             )
+        _audit_action(db, action, "ACTION_RECONCILED")
 
     return action
 
@@ -913,5 +926,6 @@ def acknowledge_unknown(
 
         # Human acknowledgement is not proof that Google created the resource.
         action.reconciled_at = utc_now()
+        _audit_action(db, action, "ACTION_ACKNOWLEDGED")
 
     return action
