@@ -500,3 +500,57 @@ def build_google_service(
     except Exception:
         transport.close()
         raise
+
+def post_google_json(
+    operation: str,
+    owner_id: UUID,
+    generation: UUID,
+    payload: dict,
+) -> dict:
+    operations = {
+        "freebusy": "https://www.googleapis.com/calendar/v3/freeBusy",
+        "create_draft": "https://gmail.googleapis.com/gmail/v1/users/me/drafts",
+        "create_event": "https://www.googleapis.com/calendar/v3/calendars/primary/events",
+    }
+
+    if operation not in operations:
+        raise GoogleAPIError("GOOGLE_OPERATION_NOT_ALLOWED")
+
+    is_write = operation != "freebusy"
+    failure = "GOOGLE_WRITE_UNKNOWN" if is_write else "GOOGLE_READ_FAILED"
+    token = get_google_access_token(owner_id, generation)
+
+    try:
+        response = httpx.post(
+            operations[operation],
+            headers={"Authorization": f"Bearer {token}"},
+            params={"sendUpdates": "none"} if operation == "create_event" else None,
+            json=payload,
+            timeout=10,
+            follow_redirects=False,
+        )
+    except httpx.RequestError:
+        raise GoogleAPIError(failure) from None
+
+    if not response.is_success:
+        known_errors = {
+            400: "GOOGLE_REQUEST_REJECTED",
+            401: "RECONNECT_REQUIRED",
+            403: "GOOGLE_ACCESS_DENIED",
+            404: "GOOGLE_RESOURCE_NOT_FOUND",
+            429: "GOOGLE_RATE_LIMITED",
+        }
+        raise GoogleAPIError(
+            known_errors.get(response.status_code, failure)
+        )
+
+    try:
+        data = response.json()
+    except ValueError:
+        raise GoogleAPIError(failure) from None
+
+    if not isinstance(data, dict):
+        raise GoogleAPIError(failure)
+
+    return data
+
