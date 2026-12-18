@@ -21,7 +21,12 @@ from app.models import (
     Workflow,
     utc_now,
 )
-from app.schemas import ApprovalRequest, DraftPayload, EventPayload
+from app.schemas import (
+    ApprovalRequest,
+    DraftPayload,
+    EventPayload,
+    ManualReconciliationRequest,
+)
 from app.security.manifest import ActionManifest
 from app.security.policy import (
     PolicyDenied,
@@ -694,3 +699,219 @@ def approve_action(
 
     # Approval and execution claim have committed before provider I/O.
     return _execute(auth, claim)
+
+EXECUTION_STALE_AFTER = timedelta(minutes=5)
+
+
+def recover_stale_executions(
+    auth: AuthContext,
+) -> int:
+    with _transaction() as db:
+        _lock_actor(db, auth)
+
+        cutoff = utc_now() - EXECUTION_STALE_AFTER
+
+        actions = db.scalars(
+            select(Action)
+            .where(
+                Action.owner_id == auth.user_id,
+                Action.status == "EXECUTING",
+                Action.claimed_at <= cutoff,
+            )
+            .with_for_update()
+        ).all()
+
+        for action in actions:
+            action.status = "UNKNOWN"
+            action.error_code = "EXECUTION_UNCONFIRMED"
+
+        return len(actions)
+
+
+def _get_unresolved(
+    db: DBSession,
+    auth: AuthContext,
+    action_id: UUID,
+    expected_hash: str,
+) -> Action:
+    _lock_actor(db, auth)
+
+    action = _get_action(
+        db,
+        auth.user_id,
+        action_id,
+    )
+
+    if (
+        action.status != "UNKNOWN"
+        or action.reconciled_at is not None
+    ):
+        raise ApprovalError("ACTION_NOT_UNRESOLVED")
+
+    _require_hash(action, expected_hash)
+
+    approval = db.scalar(
+        select(Approval.id).where(
+            Approval.action_id == action.id,
+            Approval.actor_id == auth.user_id,
+            Approval.decision == "APPROVED",
+            Approval.payload_hash == expected_hash,
+        )
+    )
+
+    if approval is None:
+        raise ApprovalError("APPROVAL_REQUIRED")
+
+    return action
+
+
+def _calendar_event_matches(
+    action_id: UUID,
+    event: dict,
+    payload: EventPayload,
+) -> bool:
+    if (
+        event.get("id") != action_id.hex
+        or event.get("status") != "confirmed"
+        or event.get("summary") != payload.title
+        or event.get("attendeesOmitted", False) is not False
+        or any(
+            event.get(key) not in (None, [])
+            for key in (
+                "attendees",
+                "recurrence",
+                "attachments",
+            )
+        )
+        or any(
+            event.get(key) not in (None, "")
+            for key in (
+                "recurringEventId",
+                "description",
+                "location",
+            )
+        )
+        or event.get("conferenceData") not in (None, {})
+    ):
+        return False
+
+    try:
+        start = datetime.fromisoformat(
+            event["start"]["dateTime"]
+        )
+
+        end = datetime.fromisoformat(
+            event["end"]["dateTime"]
+        )
+
+    except (KeyError, ValueError, TypeError, OverflowError):
+        return False
+
+    return (
+        start.utcoffset() is not None
+        and end.utcoffset() is not None
+        and start == payload.start
+        and end == payload.end
+    )
+
+
+def reconcile_calendar(
+    auth: AuthContext,
+    action_id: UUID,
+    request: ApprovalRequest,
+) -> Action:
+    with _transaction() as db:
+        action = _get_unresolved(
+            db,
+            auth,
+            action_id,
+            request.payload_hash,
+        )
+
+        if action.kind != "CALENDAR_EVENT":
+            raise ApprovalError("ACTION_NOT_CALENDAR")
+
+        workflow, payload = _require_execution_scope(
+            db,
+            action,
+        )
+
+        generation = workflow.integration_generation
+
+    try:
+        event = calendar.get_event(
+            auth.user_id,
+            generation,
+            action_id,
+        )
+
+    except GoogleAPIError:
+        raise ApprovalError(
+            "CALENDAR_LOOKUP_FAILED",
+            502,
+        ) from None
+
+    matches = (
+        event is not None
+        and _calendar_event_matches(
+            action_id,
+            event,
+            payload,
+        )
+    )
+
+    with _transaction() as db:
+        action = _get_unresolved(
+            db,
+            auth,
+            action_id,
+            request.payload_hash,
+        )
+
+        workflow, current = _require_execution_scope(
+            db,
+            action,
+        )
+
+        if (
+            workflow.integration_generation != generation
+            or current != payload
+        ):
+            raise ApprovalError("WORKFLOW_SCOPE_CHANGED")
+
+        if matches:
+            action.status = "SUCCEEDED"
+            action.provider_id = action.id.hex
+            action.error_code = None
+            action.reconciled_at = utc_now()
+
+        else:
+            action.error_code = (
+                "CALENDAR_EVENT_NOT_FOUND"
+                if event is None
+                else "CALENDAR_EVENT_MISMATCH"
+            )
+
+    return action
+
+
+def acknowledge_unknown(
+    auth: AuthContext,
+    action_id: UUID,
+    request: ManualReconciliationRequest,
+) -> Action:
+    if request.inspected is not True:
+        raise ApprovalError("INSPECTION_REQUIRED")
+
+    with _transaction() as db:
+        action = _get_unresolved(
+            db,
+            auth,
+            action_id,
+            request.payload_hash,
+        )
+
+        # Human acknowledgement is not proof that Google created the resource.
+        action.reconciled_at = utc_now()
+
+    return action

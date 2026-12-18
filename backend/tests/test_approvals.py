@@ -1,3 +1,4 @@
+from pydantic import ValidationError
 import json
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
@@ -18,7 +19,11 @@ from app.models import (
     User,
     Workflow,
 )
-from app.schemas import ApprovalRequest, WorkflowRequest
+from app.schemas import (
+    ApprovalRequest,
+    ManualReconciliationRequest,
+    WorkflowRequest,
+)
 from app.security import approvals, policy
 from app.security.manifest import build_manifest
 from app.tools import calendar, gmail, google, sheets
@@ -148,6 +153,11 @@ def case(postgres_sessions, monkeypatch):
         ),
     )
 
+    monkeypatch.setattr(
+        calendar,
+        "get_google_access_token",
+        google.get_google_access_token,
+    )
     context = policy.load_context(workflow_id, owner)
 
     def stage(kind="GMAIL_DRAFT", ctx=context):
@@ -758,3 +768,523 @@ def test_concurrent_approvals_and_owner_serialization(case):
         assert future.result(timeout=5).status == "SUCCEEDED"
 
     case.draft.assert_called_once()
+
+def make_unknown(case, kind="GMAIL_DRAFT"):
+    action, _ = case.stage(kind)
+    case.complete()
+
+    write = (
+        case.draft
+        if kind == "GMAIL_DRAFT"
+        else case.event
+    )
+
+    write.side_effect = google.GoogleAPIError(
+        "GOOGLE_WRITE_UNKNOWN"
+    )
+
+    result = approve(case, action)
+
+    assert result.status == "UNKNOWN"
+
+    return result
+
+
+def inspection_request(action):
+    return ManualReconciliationRequest(
+        payload_hash=action.payload_hash,
+        inspected=True,
+    )
+
+
+def verified_event(action):
+    return {
+        "id": action.id.hex,
+        "status": "confirmed",
+        "summary": "Review",
+        "start": {"dateTime": SLOT["start"]},
+        "end": {"dateTime": SLOT["end"]},
+    }
+
+
+def test_recover_abandoned_execution(
+    case,
+    postgres_sessions,
+):
+    action, _ = case.stage()
+    case.complete()
+
+    _, claim = approvals._record_decision(
+        case.auth,
+        action.id,
+        request_for(action),
+        approve=True,
+    )
+
+    case.clock[0] += timedelta(minutes=4)
+
+    assert approvals.recover_stale_executions(
+        case.auth
+    ) == 0
+
+    case.clock[0] += timedelta(minutes=2)
+
+    assert approvals.recover_stale_executions(
+        case.auth
+    ) == 1
+
+    assert approvals.recover_stale_executions(
+        case.auth
+    ) == 0
+
+    with postgres_sessions() as db:
+        recovered = db.get(Action, action.id)
+
+        assert recovered.status == "UNKNOWN"
+
+        assert recovered.error_code == (
+            "EXECUTION_UNCONFIRMED"
+        )
+
+        assert recovered.reconciled_at is None
+
+        assert db.scalar(
+            select(Approval.id)
+        ) is not None
+
+    with pytest.raises(
+        approvals.ApprovalError,
+        match="ACTION_STATE_CHANGED",
+    ):
+        approvals._execute(case.auth, claim)
+
+    assert_no_write(case)
+
+
+def test_verified_calendar_event(
+    case,
+    monkeypatch,
+    postgres_sessions,
+):
+    action = make_unknown(case, "CALENDAR_EVENT")
+
+    lookup = MagicMock(
+        return_value=verified_event(action)
+    )
+
+    monkeypatch.setattr(calendar, "get_event", lookup)
+
+    result = approvals.reconcile_calendar(
+        case.auth,
+        action.id,
+        request_for(action),
+    )
+
+    assert result.status == "SUCCEEDED"
+    assert result.provider_id == action.id.hex
+    assert result.reconciled_at == NOW
+    assert result.error_code is None
+
+    lookup.assert_called_once_with(
+        case.auth.user_id,
+        case.context.generation,
+        action.id,
+    )
+
+    case.event.assert_called_once()
+    case.draft.assert_not_called()
+
+    with postgres_sessions() as db:
+        assert db.get(Action, action.id).status == "SUCCEEDED"
+
+    with pytest.raises(
+        approvals.ApprovalError,
+        match="ACTION_NOT_UNRESOLVED",
+    ):
+        approvals.reconcile_calendar(
+            case.auth,
+            action.id,
+            request_for(action),
+        )
+
+
+def test_calendar_event_not_found(case, monkeypatch):
+    action = make_unknown(case, "CALENDAR_EVENT")
+
+    lookup = MagicMock(return_value=None)
+
+    monkeypatch.setattr(calendar, "get_event", lookup)
+
+    result = approvals.reconcile_calendar(
+        case.auth,
+        action.id,
+        request_for(action),
+    )
+
+    assert result.status == "UNKNOWN"
+    assert result.reconciled_at is None
+    assert result.error_code == "CALENDAR_EVENT_NOT_FOUND"
+
+    lookup.assert_called_once()
+    case.event.assert_called_once()
+
+
+@pytest.mark.parametrize("changes", [
+    {"id": "different-id"},
+    {"summary": "Changed title"},
+    {
+        "start": {
+            "dateTime": "2030-01-02T11:00:00+05:30"
+        }
+    },
+    {
+        "start": {
+            "dateTime": "2030-01-02T10:00:00"
+        }
+    },
+    {
+        "attendees": [
+            {"email": "attacker@example.com"}
+        ]
+    },
+    {"status": "cancelled"},
+])
+def test_calendar_event_mismatch(
+    case,
+    monkeypatch,
+    changes,
+):
+    action = make_unknown(case, "CALENDAR_EVENT")
+
+    monkeypatch.setattr(
+        calendar,
+        "get_event",
+        MagicMock(
+            return_value={
+                **verified_event(action),
+                **changes,
+            }
+        ),
+    )
+
+    result = approvals.reconcile_calendar(
+        case.auth,
+        action.id,
+        request_for(action),
+    )
+
+    assert result.status == "UNKNOWN"
+    assert result.reconciled_at is None
+    assert result.error_code == "CALENDAR_EVENT_MISMATCH"
+
+    case.event.assert_called_once()
+
+
+def test_calendar_lookup_failure_preserves_state(
+    case,
+    monkeypatch,
+    postgres_sessions,
+):
+    action = make_unknown(case, "CALENDAR_EVENT")
+
+    monkeypatch.setattr(
+        calendar,
+        "get_event",
+        MagicMock(
+            side_effect=google.GoogleAPIError(
+                "sensitive provider details"
+            )
+        ),
+    )
+
+    with pytest.raises(
+        approvals.ApprovalError,
+        match="^CALENDAR_LOOKUP_FAILED$",
+    ):
+        approvals.reconcile_calendar(
+            case.auth,
+            action.id,
+            request_for(action),
+        )
+
+    with postgres_sessions() as db:
+        stored = db.get(Action, action.id)
+
+        assert stored.status == "UNKNOWN"
+        assert stored.reconciled_at is None
+
+        assert stored.error_code == (
+            "GOOGLE_WRITE_UNKNOWN"
+        )
+
+    case.event.assert_called_once()
+
+
+def test_calendar_lookup_rejects_old_generation(
+    case,
+    monkeypatch,
+    postgres_sessions,
+):
+    action = make_unknown(case, "CALENDAR_EVENT")
+
+    lookup = MagicMock()
+
+    monkeypatch.setattr(calendar, "get_event", lookup)
+
+    with postgres_sessions.begin() as db:
+        db.execute(
+            update(Integration)
+            .where(
+                Integration.user_id == case.auth.user_id
+            )
+            .values(generation=uuid4())
+        )
+
+    with pytest.raises(
+        approvals.ApprovalError,
+        match="RECONNECT_REQUIRED",
+    ):
+        approvals.reconcile_calendar(
+            case.auth,
+            action.id,
+            request_for(action),
+        )
+
+    lookup.assert_not_called()
+    case.event.assert_called_once()
+
+
+def test_gmail_manual_acknowledgement(
+    case,
+    monkeypatch,
+):
+    action = make_unknown(case)
+
+    lookup = MagicMock()
+
+    monkeypatch.setattr(calendar, "get_event", lookup)
+
+    with pytest.raises(
+        approvals.ApprovalError,
+        match="ACTION_NOT_CALENDAR",
+    ):
+        approvals.reconcile_calendar(
+            case.auth,
+            action.id,
+            request_for(action),
+        )
+
+    result = approvals.acknowledge_unknown(
+        case.auth,
+        action.id,
+        inspection_request(action),
+    )
+
+    assert result.status == "UNKNOWN"
+    assert result.reconciled_at == NOW
+    assert result.provider_id is None
+    assert result.error_code == "GOOGLE_WRITE_UNKNOWN"
+
+    with pytest.raises(
+        approvals.ApprovalError,
+        match="ACTION_NOT_UNRESOLVED",
+    ):
+        approvals.acknowledge_unknown(
+            case.auth,
+            action.id,
+            inspection_request(action),
+        )
+
+    lookup.assert_not_called()
+    case.draft.assert_called_once()
+
+
+@pytest.mark.parametrize("inspected", [False, "true"])
+def test_manual_acknowledgement_requires_inspection(
+    inspected,
+):
+    with pytest.raises(ValidationError):
+        ManualReconciliationRequest(
+            payload_hash="a" * 64,
+            inspected=inspected,
+        )
+
+
+def test_manual_acknowledgement_wrong_hash(case):
+    action = make_unknown(case)
+
+    with pytest.raises(
+        approvals.ApprovalError,
+        match="PAYLOAD_MISMATCH",
+    ):
+        approvals.acknowledge_unknown(
+            case.auth,
+            action.id,
+            ManualReconciliationRequest(
+                payload_hash="f" * 64,
+                inspected=True,
+            ),
+        )
+
+    case.draft.assert_called_once()
+
+
+def test_manual_acknowledgement_requires_approval(
+    case,
+    postgres_sessions,
+):
+    action = make_unknown(case)
+
+    with postgres_sessions.begin() as db:
+        db.execute(
+            delete(Approval).where(
+                Approval.action_id == action.id
+            )
+        )
+
+    with pytest.raises(
+        approvals.ApprovalError,
+        match="APPROVAL_REQUIRED",
+    ):
+        approvals.acknowledge_unknown(
+            case.auth,
+            action.id,
+            inspection_request(action),
+        )
+
+    case.draft.assert_called_once()
+
+
+def test_manual_acknowledgement_allows_new_approved_action(
+    case,
+    postgres_sessions,
+):
+    action = make_unknown(case)
+
+    approvals.acknowledge_unknown(
+        case.auth,
+        action.id,
+        inspection_request(action),
+    )
+
+    workflow_id = uuid4()
+
+    with postgres_sessions.begin() as db:
+        db.add(Workflow(
+            id=workflow_id,
+            owner_id=case.auth.user_id,
+            request_id=uuid4(),
+            integration_generation=case.context.generation,
+            manifest=case.context.manifest.model_dump(
+                mode="json"
+            ),
+            request="Prepare a new report",
+            status="RUNNING",
+        ))
+
+    context = policy.load_context(
+        workflow_id,
+        case.auth.user_id,
+    )
+
+    second, _ = case.stage(ctx=context)
+
+    case.complete(context)
+
+    case.draft.side_effect = None
+    case.draft.return_value = "new-draft-id"
+
+    assert approve(case, second).status == "SUCCEEDED"
+    assert case.draft.call_count == 2
+    assert second.id != action.id
+
+
+def test_reconcile_rechecks_state_after_provider_read(
+    case,
+    monkeypatch,
+):
+    action = make_unknown(case, "CALENDAR_EVENT")
+
+    def acknowledge_while_reading(*args):
+        approvals.acknowledge_unknown(
+            case.auth,
+            action.id,
+            inspection_request(action),
+        )
+
+        return verified_event(action)
+
+    monkeypatch.setattr(
+        calendar,
+        "get_event",
+        acknowledge_while_reading,
+    )
+
+    with pytest.raises(
+        approvals.ApprovalError,
+        match="ACTION_NOT_UNRESOLVED",
+    ):
+        approvals.reconcile_calendar(
+            case.auth,
+            action.id,
+            request_for(action),
+        )
+
+    case.event.assert_called_once()
+
+
+def test_recovery_and_acknowledgement_are_owner_scoped(
+    case,
+    postgres_sessions,
+):
+    action, _ = case.stage()
+    case.complete()
+
+    approvals._record_decision(
+        case.auth,
+        action.id,
+        request_for(action),
+        approve=True,
+    )
+
+    case.clock[0] += timedelta(minutes=6)
+
+    other = AuthContext(
+        uuid4(),
+        uuid4(),
+        "other@gmail.com",
+        "c" * 64,
+    )
+
+    with postgres_sessions.begin() as db:
+        db.add(User(
+            id=other.user_id,
+            google_sub=str(other.user_id),
+            email=other.email,
+        ))
+
+        db.flush()
+
+        db.add(Session(
+            id=other.session_id,
+            user_id=other.user_id,
+            token_hash="d" * 64,
+            csrf_hash=other.csrf_hash,
+            expires_at=NOW + timedelta(days=1),
+        ))
+
+    assert approvals.recover_stale_executions(other) == 0
+
+    assert approvals.recover_stale_executions(case.auth) == 1
+
+    with pytest.raises(
+        approvals.ApprovalError,
+        match="ACTION_NOT_FOUND",
+    ):
+        approvals.acknowledge_unknown(
+            other,
+            action.id,
+            inspection_request(action),
+        )
+
+    assert_no_write(case)

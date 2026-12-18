@@ -765,3 +765,91 @@ def test_unknown_google_operation_blocked(workspace_http):
 
     post.assert_not_called()
 
+@pytest.fixture
+def calendar_lookup_http(monkeypatch):
+    token = MagicMock(return_value="fake-access-token")
+    get = MagicMock()
+
+    monkeypatch.setattr(
+        calendar,
+        "get_google_access_token",
+        token,
+    )
+
+    monkeypatch.setattr(
+        calendar.httpx,
+        "get",
+        get,
+    )
+
+    return uuid4(), uuid4(), uuid4(), token, get
+
+
+def test_calendar_get_event_fixed_id(calendar_lookup_http):
+    owner, generation, action, token, get = calendar_lookup_http
+
+    get.return_value = httpx.Response(
+        200,
+        json={"id": action.hex},
+    )
+
+    assert calendar.get_event(
+        owner,
+        generation,
+        action,
+    ) == {"id": action.hex}
+
+    token.assert_called_once_with(owner, generation)
+    get.assert_called_once()
+
+    assert get.call_args.args[0] == (
+        "https://www.googleapis.com/calendar/v3/"
+        f"calendars/primary/events/{action.hex}"
+    )
+
+    assert get.call_args.kwargs["headers"] == {
+        "Authorization": "Bearer fake-access-token"
+    }
+
+    assert get.call_args.kwargs["follow_redirects"] is False
+
+
+def test_calendar_get_event_not_found(calendar_lookup_http):
+    owner, generation, action, _, get = calendar_lookup_http
+
+    get.return_value = httpx.Response(404)
+
+    assert calendar.get_event(
+        owner,
+        generation,
+        action,
+    ) is None
+
+    get.assert_called_once()
+
+
+@pytest.mark.parametrize("response", [
+    httpx.Response(403, text="provider details"),
+    httpx.Response(503),
+    httpx.Response(200, text="invalid JSON"),
+    httpx.Response(200, json=[]),
+])
+def test_calendar_get_event_failure(
+    calendar_lookup_http,
+    response,
+):
+    owner, generation, action, _, get = calendar_lookup_http
+
+    get.return_value = response
+
+    with pytest.raises(
+        google.GoogleAPIError,
+        match="^CALENDAR_LOOKUP_FAILED$",
+    ):
+        calendar.get_event(
+            owner,
+            generation,
+            action,
+        )
+
+    get.assert_called_once()
