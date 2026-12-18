@@ -8,7 +8,7 @@ from email_validator import EmailNotValidError, validate_email
 from app.tools.google import GoogleAPIError, post_google_json
 
 
-def validate_draft(recipient: str, subject: str, body: str) -> str:
+def validate_recipient(recipient: str) -> str:
     if not isinstance(recipient, str) or not recipient.isprintable():
         raise GoogleAPIError("INVALID_RECIPIENT")
 
@@ -21,6 +21,10 @@ def validate_draft(recipient: str, subject: str, body: str) -> str:
     except EmailNotValidError:
         raise GoogleAPIError("INVALID_RECIPIENT") from None
 
+    return address.ascii_email
+
+
+def validate_draft_content(subject: str, body: str) -> None:
     if (
         not isinstance(subject, str)
         or not subject.strip()
@@ -33,11 +37,23 @@ def validate_draft(recipient: str, subject: str, body: str) -> str:
         not isinstance(body, str)
         or not body.strip()
         or len(body) > 4000
-        or not all(char.isprintable() or char in "\n\t" for char in body)
+        or not all(
+            char.isprintable() or char in "\n\t"
+            for char in body
+        )
     ):
         raise GoogleAPIError("INVALID_DRAFT_BODY")
 
-    return address.ascii_email
+
+def validate_draft(
+    recipient: str,
+    subject: str,
+    body: str,
+) -> str:
+    recipient = validate_recipient(recipient)
+    validate_draft_content(subject, body)
+
+    return recipient
 
 
 def create_draft(
