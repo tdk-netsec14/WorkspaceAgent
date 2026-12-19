@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-
+import WorkflowForm, { ManifestScope } from "./WorkflowForm";
 import {
   ApiError,
   errorMessage,
@@ -59,6 +59,10 @@ function WorkflowDetailPanel({
         Updated {dateLabel(workflow.updated_at)}
       </p>
 
+      <p className="metadata">
+        Request ID: {workflow.request_id}
+        </p>
+
       {workflow.result?.stop_reason &&
         workflow.result.stop_reason !== "COMPLETED" && (
           <p className="notice">
@@ -90,17 +94,11 @@ function WorkflowDetailPanel({
         </div>
       )}
 
-      <div className="detail-section">
-        <h4>Confirmed permissions</h4>
+        <div className="detail-section">
+     <h4>Confirmed permissions</h4>
 
-        <p>Sheet range: {workflow.manifest.sheet_range}</p>
-
-        <ul className="permissions">
-          {workflow.manifest.allowed_tools.map(tool => (
-            <li key={tool}>{tool}</li>
-          ))}
-        </ul>
-      </div>
+     <ManifestScope manifest={workflow.manifest} />
+    </div>
 
       <div className="detail-section">
         <h4>External actions ({workflow.actions.length})</h4>
@@ -259,7 +257,25 @@ export default function WorkflowDashboard({
     setRevision(value => value + 1);
   }
 
+    function refreshLatest() {
+  setOffset(0);
+  refresh();
+}
+
+    function handleCreated(workflow: WorkflowDetail) {
+  setSelection(workflow.id);
+  setDetail(null);
+  refreshLatest();
+    }
+
   return (
+        <>
+    <WorkflowForm
+      onCreated={handleCreated}
+      onRefreshHistory={refreshLatest}
+      onAuthFailure={onAuthFailure}
+    />
+
     <section
       className="dashboard"
       aria-labelledby="dashboard-heading"
@@ -375,6 +391,7 @@ export default function WorkflowDashboard({
 
         </div>
       )}
-    </section>
-  );
+        </section>
+  </>
+);
 }
