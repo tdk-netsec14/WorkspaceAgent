@@ -631,3 +631,98 @@ main.workspace {
     margin-bottom: 8px;
   }
 }
+
+/* Exact action review and recovery controls */
+
+.dashboard-controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.operation-notice {
+  overflow-wrap: anywhere;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 10px;
+}
+
+.action-reviews {
+  display: grid;
+  gap: 12px;
+}
+
+.action-review {
+  min-width: 0;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: #132037;
+  padding: 14px;
+}
+
+.action-review h5 {
+  margin: 0;
+  font-size: 15px;
+}
+
+.action-payload {
+  font-size: 13px;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 2fr);
+}
+
+.action-payload dd {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.payload-body {
+  padding: 10px;
+  background: #0f172a;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  white-space: pre-wrap;
+  line-height: 1.5;
+}
+
+.action-local-time {
+  display: block;
+  margin-top: 4px;
+}
+
+.payload-hash {
+  font: 12px ui-monospace, monospace;
+  overflow-wrap: anywhere;
+}
+
+.action-decision {
+  border-top: 1px solid var(--line);
+  padding-top: 10px;
+}
+
+.action-decision .controls {
+  margin-top: 12px;
+}
+
+.action-decision .primary {
+  border-color: transparent;
+}
+
+.action-decision button:disabled,
+.dashboard-controls button:disabled {
+  cursor: not-allowed;
+}
+
+.reject-button {
+  color: #fca5a5;
+  border-color: #b97079;
+}
+
+@media (max-width: 600px) {
+  .action-payload {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .dashboard-controls {
+    width: 100%;
+  }
+}
