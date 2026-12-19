@@ -37,10 +37,9 @@ REGISTRY = MappingProxyType({
         "read",
     ),
     "propose_draft": ToolSpec(
-        "Propose a plain-text email draft for the confirmed recipient. Requires approval.",
-        DraftArguments,
-        "proposal",
-        ("analyse_tasks",),
+        "Propose a plain-text email draft for the confirmed recipient. "
+        "Analyse tasks first if a spreadsheet is in scope. Requires approval.",
+        DraftArguments, "proposal",
     ),
     "propose_event": ToolSpec(
         "Propose a calendar block using the exact available start and end. Requires approval.",

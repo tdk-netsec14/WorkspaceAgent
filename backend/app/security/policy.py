@@ -217,10 +217,13 @@ def _run_tool(
     manifest = context.manifest
 
     if name == "read_sheet":
+        if manifest.sheet_id is None or manifest.sheet_range is None:
+            raise PolicyDenied("TOOL_NOT_ALLOWED")
+
         context.tasks = sheets.read_sheet(
-            context.owner_id,
-            context.generation,
-            manifest.sheet_id,
+        context.owner_id,
+        context.generation,
+        manifest.sheet_id,
         )
 
         return ToolResult({
@@ -393,7 +396,13 @@ def dispatch_tool(
         ):
             raise PolicyDenied("WORKFLOW_SCOPE_CHANGED")
 
-        if not set(spec.requires).issubset(context.completed):
+        required = set(spec.requires)
+
+        # A draft only depends on task analysis when a sheet is in scope.
+        if name == "propose_draft" and manifest.sheet_id is not None:
+            required.add("analyse_tasks")
+
+        if not required.issubset(context.completed):
             raise PolicyDenied("PREREQUISITE_MISSING")
 
         if name in context.completed:
