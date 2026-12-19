@@ -1,7 +1,16 @@
+import logging
 from datetime import timedelta
 from uuid import UUID, uuid4
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
+from fastapi import (
+    APIRouter,
+    BackgroundTasks,
+    Depends,
+    HTTPException,
+    Query,
+    Request,
+    Response,
+)
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.routing import APIRoute
@@ -27,7 +36,7 @@ from app.tools.google import GOOGLE_SCOPES
 WORKFLOW_STALE_AFTER = timedelta(minutes=5)
 MAX_STARTS_PER_MINUTE = 5
 AUDIT_LIMIT = 200
-
+logger = logging.getLogger(__name__)
 
 class PrivateRoute(APIRoute):
     def get_route_handler(self):
@@ -214,24 +223,56 @@ def _detail(owner_id: UUID, workflow_id: UUID) -> WorkflowDetail:
         )
 
 
-@router.post("/workflows", response_model=WorkflowDetail, status_code=201)
+def _run_in_background(workflow_id: UUID, owner_id: UUID) -> None:
+    try:
+        runner.run_workflow(workflow_id, owner_id)
+    except Exception:
+        # No automatic retry: the saved state remains available for recovery.
+        logger.error(
+            "Background workflow could not finish; inspect saved state."
+        )
+
+
+@router.post(
+    "/workflows",
+    response_model=WorkflowDetail,
+    status_code=201,
+    responses={
+        200: {"model": WorkflowDetail},
+        202: {"model": WorkflowDetail},
+    },
+)
 def create_workflow(
     body: WorkflowRequest,
     response: Response,
+    background_tasks: BackgroundTasks,
     auth: AuthContext = Depends(require_csrf),
+    background: bool = Query(False),
 ):
     workflow_id, created = _create(auth, body)
 
-    if created:
-        try:
-            runner.run_workflow(workflow_id, auth.user_id)
-        except runner.RunnerError as exc:
-            raise _error(503, str(exc)) from None
-    else:
+    if not created:
         response.status_code = 200
+        return _detail(auth.user_id, workflow_id)
+
+    if background:
+        detail = _detail(auth.user_id, workflow_id)
+
+        background_tasks.add_task(
+            _run_in_background,
+            workflow_id,
+            auth.user_id,
+        )
+
+        response.status_code = 202
+        return detail
+
+    try:
+        runner.run_workflow(workflow_id, auth.user_id)
+    except runner.RunnerError as exc:
+        raise _error(503, str(exc)) from None
 
     return _detail(auth.user_id, workflow_id)
-
 
 @router.get("/workflows", response_model=list[WorkflowSummary])
 def list_workflows(

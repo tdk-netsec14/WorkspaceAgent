@@ -38,8 +38,8 @@ export interface WorkflowRequest {
 
 export interface ActionManifest {
   allowed_tools: ToolName[];
-  sheet_id: string;
-  sheet_range: string;
+  sheet_id: string | null;
+sheet_range: string | null;
   recipient: string | null;
   calendar_id: "primary" | null;
   timezone: string;

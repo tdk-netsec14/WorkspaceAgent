@@ -726,3 +726,277 @@ def test_actions_are_authoritative_even_if_result_checkpoint_is_missing(
 
     assert detail["result"] is None
     assert detail["actions"][0]["id"] == action["id"]
+
+def test_background_create_and_replay(case):
+    case.model.side_effect = [
+        call("read_sheet"),
+        call("analyse_tasks"),
+        final(),
+    ]
+
+    response = post(case, "/api/workflows?background=true")
+
+    assert response.status_code == 202
+    assert response.headers["cache-control"] == "no-store"
+
+    initial = response.json()
+
+    assert initial["status"] == "RUNNING"
+    assert initial["result"] is None
+    assert initial["actions"] == []
+
+    saved = case.client.get(
+        f'/api/workflows/{initial["id"]}'
+    ).json()
+
+    assert saved["status"] == "COMPLETED"
+    assert len(saved["result"]["steps"]) == 2
+
+    replay = post(case, "/api/workflows?background=true")
+
+    assert replay.status_code == 200
+    assert replay.json()["id"] == initial["id"]
+    assert case.model.call_count == 3
+
+    case.read.assert_called_once()
+
+def test_background_live_tool_progress(case):
+    entered, release = Event(), Event()
+
+    def slow_read(*args):
+        entered.set()
+        assert release.wait(10)
+        return []
+
+    case.read.side_effect = slow_read
+
+    case.model.side_effect = [
+        call("read_sheet"),
+        call("analyse_tasks"),
+        final(),
+    ]
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        pending = pool.submit(
+            post,
+            case,
+            "/api/workflows?background=true",
+        )
+
+        try:
+            assert entered.wait(10)
+
+            row = case.client.get("/api/workflows").json()[0]
+
+            detail = case.client.get(
+                f'/api/workflows/{row["id"]}'
+            )
+
+            assert detail.status_code == 200
+
+            live = detail.json()
+
+            assert live["status"] == "RUNNING"
+            assert live["result"]["steps"] == []
+            assert live["audit_events"][-1]["event"] == "TOOL_REQUESTED"
+            assert live["audit_events"][-1]["tool_name"] == "read_sheet"
+
+            replay = post(case, "/api/workflows?background=true")
+
+            assert replay.status_code == 200
+            assert replay.json()["id"] == row["id"]
+
+            conflict = post(
+                case,
+                "/api/workflows?background=true",
+                {
+                    **case.body,
+                    "request_id": str(uuid4()),
+                },
+            )
+
+            assert conflict.status_code == 409
+            assert conflict.json()["detail"] == "WORKFLOW_IN_PROGRESS"
+
+        finally:
+            release.set()
+
+        assert pending.result(timeout=10).status_code == 202
+
+    saved = case.client.get(
+        f'/api/workflows/{row["id"]}'
+    ).json()
+
+    assert saved["status"] == "COMPLETED"
+    assert len(saved["result"]["steps"]) == 2
+    assert saved["audit_events"][-1]["event"] == "WORKFLOW_FINISHED"
+    assert case.model.call_count == 3
+
+    case.read.assert_called_once()
+
+def test_background_approval_waits_for_workflow_completion(case):
+    entered, release = Event(), Event()
+
+    case.body.update(
+        request="Draft a thank-you email.",
+        sheet_url=None,
+        allow_draft=True,
+        recipient="reviewer@gmail.com",
+    )
+
+    def wait_for_final(*args):
+        entered.set()
+        assert release.wait(10)
+        return final()
+
+    responses = iter([
+        call("propose_draft", {
+            "subject": "Thanks",
+            "body": "Thank you.",
+        }),
+        None,
+    ])
+
+    def model(*args):
+        reply = next(responses)
+
+        if reply is not None:
+            return reply
+
+        return wait_for_final(*args)
+
+    case.model.side_effect = model
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        pending = pool.submit(
+            post,
+            case,
+            "/api/workflows?background=true",
+        )
+
+        try:
+            assert entered.wait(10)
+
+            row = case.client.get("/api/workflows").json()[0]
+
+            live = case.client.get(
+                f'/api/workflows/{row["id"]}'
+            ).json()
+
+            assert live["status"] == "RUNNING"
+            assert len(live["actions"]) == 1
+
+            action = live["actions"][0]
+
+            assert action["status"] == "PENDING"
+            assert decide(case, action).status_code == 409
+
+            case.draft.assert_not_called()
+            case.event.assert_not_called()
+
+        finally:
+            release.set()
+
+        assert pending.result(timeout=10).status_code == 202
+
+    saved = case.client.get(
+        f'/api/workflows/{row["id"]}'
+    ).json()
+
+    assert saved["status"] == "COMPLETED"
+    assert saved["actions"][0]["status"] == "PENDING"
+
+    result = decide(case, saved["actions"][0])
+
+    assert result.status_code == 200
+    assert result.json()["status"] == "SUCCEEDED"
+
+    case.draft.assert_called_once()
+
+@pytest.mark.parametrize("missing", ["session", "csrf"])
+def test_background_requires_auth_and_csrf(case, missing):
+    if missing == "session":
+        case.client.cookies.clear()
+        expected = 401
+    else:
+        case.headers.pop("X-CSRF-Token")
+        expected = 403
+
+    response = post(case, "/api/workflows?background=true")
+
+    assert response.status_code == expected
+
+    case.model.assert_not_called()
+
+def test_failed_background_runner_can_be_recovered(
+    case,
+    postgres_sessions,
+    monkeypatch,
+):
+    failure = MagicMock(
+        side_effect=runner.RunnerError(
+            "RUNNER_STORAGE_UNAVAILABLE"
+        ),
+    )
+
+    monkeypatch.setattr(
+        runner,
+        "run_workflow",
+        failure,
+    )
+
+    response = post(case, "/api/workflows?background=true")
+
+    assert response.status_code == 202
+
+    workflow_id = response.json()["id"]
+
+    detail = case.client.get(
+        f"/api/workflows/{workflow_id}"
+    ).json()
+
+    assert detail["status"] == "RUNNING"
+
+    with postgres_sessions.begin() as db:
+        db.execute(
+            update(Workflow)
+            .where(Workflow.id == UUID(workflow_id))
+            .values(
+                updated_at=utc_now() - timedelta(minutes=6),
+            )
+        )
+
+    recovered = post(
+        case,
+        f"/api/workflows/{workflow_id}/recover",
+        {},
+    )
+
+    assert recovered.status_code == 200
+    assert recovered.json()["status"] == "INTERRUPTED"
+
+    replay = post(case, "/api/workflows?background=true")
+
+    assert replay.status_code == 200
+    assert replay.json()["status"] == "INTERRUPTED"
+
+    failure.assert_called_once()
+
+def test_background_creation_failure_does_not_schedule(
+    case,
+    monkeypatch,
+):
+    monkeypatch.setattr(
+        workflows,
+        "record_event",
+        MagicMock(
+            side_effect=SQLAlchemyError("test failure"),
+        ),
+    )
+
+    response = post(case, "/api/workflows?background=true")
+
+    assert response.status_code == 503
+    assert case.client.get("/api/workflows").json() == []
+
+    case.model.assert_not_called()

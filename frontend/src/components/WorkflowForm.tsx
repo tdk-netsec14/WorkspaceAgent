@@ -40,10 +40,10 @@ export function ManifestScope({
     <>
       <dl className="scope-fields">
         <dt>Spreadsheet ID</dt>
-        <dd>{manifest.sheet_id}</dd>
+        <dd>{manifest.sheet_id ?? "Not permitted"}</dd>
 
         <dt>Read range</dt>
-        <dd>{manifest.sheet_range}</dd>
+      <dd>{manifest.sheet_range ?? "Not permitted"}</dd>
 
         <dt>Draft recipient</dt>
         <dd>{manifest.recipient ?? "Not permitted"}</dd>
@@ -223,8 +223,10 @@ export default function WorkflowForm({
       onCreated(result);
 
       setNotice(
-        `Workflow saved with status ${result.status}. Review its recorded actions below.`,
-      );
+    result.status === "RUNNING"
+    ? "Workflow accepted. Follow live progress in the dashboard."
+    : `Workflow saved with status ${result.status}. Review its recorded actions below.`,
+    );
 
       setFields(initialFields);
       setReview(null);
@@ -335,11 +337,7 @@ export default function WorkflowForm({
               className="primary"
               disabled={!confirmed || busy}
             >
-              {busy
-                ? "Running workflow…"
-                : attempted
-                  ? "Retry same request"
-                  : "Confirm and run"}
+              {busy ? "Starting workflow…" : attempted ? "Retry same request" : "Confirm and run"}
             </button>
 
             <button
@@ -352,11 +350,8 @@ export default function WorkflowForm({
           </div>
 
           {busy && (
-            <p role="status">
-              Reading permitted data and generating
-              proposals. Please wait.
-            </p>
-          )}
+              <p role="status">Submitting your confirmed workflow…</p>
+            )}
         </form>
       ) : (
         <form onSubmit={prepare}>

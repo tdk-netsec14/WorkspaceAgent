@@ -69,7 +69,7 @@ function isSummary(v: unknown): v is WorkflowSummary {
 function isManifest(v: unknown): v is ActionManifest {
   return object(v) && Array.isArray(v.allowed_tools) &&
     v.allowed_tools.every(tool => oneOf(tool, tools)) &&
-    text(v.sheet_id) && text(v.sheet_range) &&
+    nullableText(v.sheet_id) && nullableText(v.sheet_range) &&
     nullableText(v.recipient) &&
     (v.calendar_id === null || v.calendar_id === "primary") &&
     text(v.timezone) &&
@@ -370,9 +370,9 @@ export async function getWorkflow(
 
 export async function createWorkflow(body: WorkflowRequest) {
   return validated(
-    await request("/api/workflows", {
+    await request("/api/workflows?background=true", {
       body,
-      timeoutMs: 120_000,
+      timeoutMs: 10_000,
     }),
     isDetail,
   );
