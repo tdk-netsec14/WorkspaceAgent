@@ -184,3 +184,319 @@ aside {
     border-top: 1px solid var(--line);
   }
 }
+
+/* Authenticated workspace */
+
+main.workspace {
+  width: min(1180px, 100% - 32px);
+  margin: 32px auto;
+}
+
+.workspace .connected-account {
+  padding: 20px 26px;
+  margin: 20px 0 16px;
+}
+
+.connected-account h1 {
+  font-size: 24px;
+  margin: 6px 0 10px;
+}
+
+.connected-account p {
+  font-size: 14px;
+  margin: 8px 0;
+}
+
+.connected-account .controls {
+  margin-top: 12px;
+}
+
+.dashboard {
+  padding: clamp(16px, 3vw, 28px);
+  margin: 16px 0;
+}
+
+.dashboard-heading,
+.detail-heading,
+.row-meta,
+.action-list li,
+.pagination {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.dashboard-heading {
+  margin-bottom: 22px;
+  flex-wrap: wrap;
+}
+
+.dashboard h2 {
+  margin: 0;
+  font-size: 26px;
+  letter-spacing: -0.7px;
+}
+
+.dashboard h3 {
+  margin: 0 0 12px;
+  font-size: 18px;
+}
+
+.dashboard h4 {
+  margin: 0 0 8px;
+  font-size: 14px;
+  font-weight: 700;
+}
+
+.dashboard-heading p {
+  margin: 4px 0 0;
+  font-size: 14px;
+}
+
+.dashboard-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.8fr);
+  gap: 22px;
+}
+
+.workflow-history,
+.workflow-details {
+  min-width: 0;
+}
+
+.workflow-history {
+  border-right: 1px solid var(--line);
+  padding-right: 20px;
+}
+
+.workflow-list,
+.action-list,
+.permissions {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+}
+
+.workflow-list {
+  display: grid;
+  gap: 8px;
+}
+
+.workflow-row {
+  width: 100%;
+  padding: 13px;
+  text-align: left;
+  display: grid;
+  gap: 10px;
+  border: 1px solid var(--line);
+  background: #132037;
+  min-width: 0;
+}
+
+.workflow-row[aria-pressed="true"] {
+  border-color: var(--accent);
+  background: #1d3a44;
+}
+
+.request-preview {
+  overflow-wrap: anywhere;
+  line-height: 1.4;
+  font-size: 14px;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+}
+
+.row-meta {
+  flex-wrap: wrap;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.status-badge {
+  padding: 4px 9px;
+  border-radius: 6px;
+  font-size: 11px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.status-completed,
+.status-succeeded {
+  color: #86efac;
+  background: #123b33;
+}
+
+.status-running,
+.status-executing {
+  color: #bae6fd;
+  background: #183957;
+}
+
+.status-pending,
+.status-partial,
+.status-unknown {
+  color: #fde68a;
+  background: #463820;
+}
+
+.status-failed,
+.status-expired,
+.status-stale {
+  color: #fca5a5;
+  background: #492c39;
+}
+
+.status-rejected,
+.status-interrupted {
+  color: #cbd5e1;
+  background: #374151;
+}
+
+.pagination {
+  margin-top: 14px;
+}
+
+.pagination button {
+  font-size: 12px;
+  padding: 8px 12px;
+}
+
+.detail-heading {
+  flex-wrap: wrap;
+}
+
+.detail-heading h3 {
+  margin: 0;
+}
+
+.detail-request {
+  font-weight: 600;
+  color: #f1f5f9;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.metadata {
+  font-size: 12px;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+.metrics {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+  margin: 18px 0;
+}
+
+.metrics > div {
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: #132037;
+  padding: 12px 9px;
+}
+
+.metrics span {
+  display: block;
+  color: var(--muted);
+  font-size: 11px;
+  margin-bottom: 6px;
+}
+
+.metrics strong {
+  font-size: clamp(17px, 2.4vw, 26px);
+  overflow-wrap: anywhere;
+}
+
+.detail-section {
+  border-top: 1px solid var(--line);
+  padding-top: 14px;
+  margin-top: 16px;
+  min-width: 0;
+}
+
+.detail-section p {
+  margin: 6px 0;
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+
+.permissions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.permissions li {
+  color: var(--accent);
+  background: #103337;
+  padding: 5px 8px;
+  border-radius: 5px;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.action-list {
+  display: grid;
+  gap: 8px;
+}
+
+.action-list li {
+  background: #132037;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  padding: 12px;
+}
+
+.action-list li > div {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.action-list strong {
+  font-size: 13px;
+}
+
+.action-list p {
+  margin: 4px 0 0;
+}
+
+.plain-text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 800px) {
+  .dashboard-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .workflow-history {
+    border-right: 0;
+    padding-right: 0;
+    padding-bottom: 20px;
+    border-bottom: 1px solid var(--line);
+  }
+}
+
+@media (max-width: 480px) {
+  main.workspace {
+    width: calc(100% - 20px);
+    margin: 20px auto;
+  }
+
+  .workspace .connected-account {
+    padding: 16px;
+  }
+
+  .metrics {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .action-list li {
+    flex-wrap: wrap;
+  }
+}

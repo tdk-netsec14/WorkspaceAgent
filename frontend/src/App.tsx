@@ -1,4 +1,5 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
+import WorkflowDashboard from "./components/WorkflowDashboard";
 import {
   checkService,
   disconnect,
@@ -140,10 +141,18 @@ export default function App() {
     }
   }
 
+  const handleAuthFailure = useCallback((status: 401 | 403) => {
+  setAccount(status === 401 ? "signed-out" : "unavailable");
+
+  setNotice(status === 401
+    ? "Your session expired. Sign in again."
+    : "Security check failed. Refresh the page.");
+  }, []);
+  
   const user = typeof account === "object" ? account : null;
 
   return (
-    <main>
+    <main className={user?.connected ? "workspace" : undefined}>
       <header>
         <svg
           viewBox="0 0 32 36"
@@ -158,7 +167,11 @@ export default function App() {
         WorkspaceAgent
       </header>
 
-      <section aria-labelledby="account" aria-busy={busy}>
+      <section
+      className={user?.connected ? "connected-account" : undefined}
+      aria-labelledby="account"
+      aria-busy={busy}
+>
         <p className="label">Google Workspace</p>
 
         <h1 id="account">
@@ -239,6 +252,10 @@ export default function App() {
         )}
       </section>
 
+      {user?.connected && !busy && (
+      <WorkflowDashboard onAuthFailure={handleAuthFailure} />
+      )}
+      
       <aside aria-label="System status">
         <Service name="FastAPI backend" online={backend} />
         <Service name="PostgreSQL database" online={database} />
