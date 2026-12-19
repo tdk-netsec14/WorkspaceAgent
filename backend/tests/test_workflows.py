@@ -1000,3 +1000,317 @@ def test_background_creation_failure_does_not_schedule(
     assert case.client.get("/api/workflows").json() == []
 
     case.model.assert_not_called()
+
+def test_inbox_empty(case):
+    response = case.client.get("/api/actions/pending")
+
+    assert response.status_code == 200
+    assert response.headers["cache-control"] == "no-store"
+    assert response.json() == []
+
+    case.model.assert_not_called()
+    case.draft.assert_not_called()
+    case.event.assert_not_called()
+
+def test_inbox_multiple_workflows_and_pagination(
+    case, postgres_sessions,
+):
+    original_body = dict(case.body)
+
+    first, draft = propose(case)
+
+    case.body = {
+        **original_body,
+        "request_id": str(uuid4()),
+    }
+
+    second, event = propose(case, event=True)
+
+    now = utc_now()
+
+    with postgres_sessions.begin() as db:
+        db.execute(
+            update(Action)
+            .where(Action.id == UUID(draft["id"]))
+            .values(
+                expires_at=now + timedelta(minutes=10),
+            )
+        )
+
+        db.execute(
+            update(Action)
+            .where(Action.id == UUID(event["id"]))
+            .values(
+                expires_at=now + timedelta(minutes=5),
+            )
+        )
+
+    response = case.client.get("/api/actions/pending")
+
+    assert response.status_code == 200
+
+    items = response.json()
+
+    assert [item["action"]["id"] for item in items] == [
+        event["id"],
+        draft["id"],
+    ]
+
+    assert [item["workflow"]["id"] for item in items] == [
+        second["id"],
+        first["id"],
+    ]
+
+    assert all(
+        item["action"]["workflow_id"] == item["workflow"]["id"]
+        for item in items
+    )
+
+    assert items[1]["action"]["payload"] == draft["payload"]
+
+    assert (
+        items[1]["action"]["payload_hash"]
+        == draft["payload_hash"]
+    )
+
+    assert "owner_id" not in items[0]["action"]
+    assert "encrypted_tokens" not in response.text
+
+    page_one = case.client.get(
+        "/api/actions/pending?limit=1&offset=0"
+    )
+
+    page_two = case.client.get(
+        "/api/actions/pending?limit=1&offset=1"
+    )
+
+    assert page_one.json() == [items[0]]
+    assert page_two.json() == [items[1]]
+
+    case.draft.assert_not_called()
+    case.event.assert_not_called()
+
+def test_inbox_excludes_expired_and_rejected_actions(
+    case, postgres_sessions,
+):
+    _, rejected = propose(case)
+
+    assert decide(
+        case, rejected, "reject"
+    ).json()["status"] == "REJECTED"
+
+    case.body["request_id"] = str(uuid4())
+    _, expired = propose(case)
+
+    case.body["request_id"] = str(uuid4())
+    _, pending = propose(case)
+
+    with postgres_sessions.begin() as db:
+        db.execute(
+            update(Action)
+            .where(Action.id == UUID(expired["id"]))
+            .values(
+                expires_at=utc_now() - timedelta(minutes=1),
+            )
+        )
+
+        audit_count = len(
+            db.scalars(select(AuditEvent.id)).all()
+        )
+
+    response = case.client.get("/api/actions/pending")
+
+    assert response.status_code == 200
+
+    assert [
+        item["action"]["id"]
+        for item in response.json()
+    ] == [pending["id"]]
+
+    with postgres_sessions() as db:
+        assert (
+            db.get(Action, UUID(expired["id"])).status
+            == "PENDING"
+        )
+
+        assert (
+            len(db.scalars(select(AuditEvent.id)).all())
+            == audit_count
+        )
+
+    result = decide(case, expired)
+
+    assert result.status_code == 200
+    assert result.json()["status"] == "EXPIRED"
+
+    case.draft.assert_not_called()
+
+def test_inbox_requires_authentication(case):
+    case.client.cookies.clear()
+
+    response = case.client.get("/api/actions/pending")
+
+    assert response.status_code == 401
+
+    case.model.assert_not_called()
+
+def test_inbox_is_owner_scoped(case, postgres_sessions):
+    _, original = propose(case)
+
+    other = uuid4()
+    token = google.generate_token()
+    csrf = google.generate_token()
+
+    with postgres_sessions.begin() as db:
+        db.add(User(
+            id=other,
+            google_sub=str(other),
+            email="tester@gmail.com",
+        ))
+
+        db.flush()
+
+        db.add(Session(
+            user_id=other,
+            token_hash=google.hash_token(token),
+            csrf_hash=google.hash_token(csrf),
+            expires_at=utc_now() + timedelta(hours=1),
+        ))
+
+        db.add(Integration(
+            user_id=other,
+            generation=uuid4(),
+            encrypted_tokens="test-token",
+            granted_scopes=list(google.GOOGLE_SCOPES),
+            is_active=True,
+        ))
+
+    case.client.cookies.set(auth.SESSION_COOKIE, token)
+    case.client.cookies.set(auth.CSRF_COOKIE, csrf)
+    case.headers["X-CSRF-Token"] = csrf
+
+    assert case.client.get(
+        "/api/actions/pending"
+    ).json() == []
+
+    case.body["request_id"] = str(uuid4())
+
+    _, own = propose(case)
+
+    items = case.client.get(
+        "/api/actions/pending"
+    ).json()
+
+    assert [
+        item["action"]["id"]
+        for item in items
+    ] == [own["id"]]
+
+    assert original["id"] != own["id"]
+
+    assert decide(case, original).status_code == 404
+
+    assert decide(
+        case, original, "reject"
+    ).status_code == 404
+
+    case.draft.assert_not_called()
+
+@pytest.mark.parametrize(
+    "status",
+    ["RUNNING", "INTERRUPTED"],
+)
+def test_inbox_preserves_workflow_approval_restrictions(
+    case, postgres_sessions, status,
+):
+    workflow, action = propose(case)
+
+    with postgres_sessions.begin() as db:
+        db.execute(
+            update(Workflow)
+            .where(Workflow.id == UUID(workflow["id"]))
+            .values(status=status)
+        )
+
+    items = case.client.get(
+        "/api/actions/pending"
+    ).json()
+
+    assert items[0]["workflow"]["status"] == status
+    assert items[0]["action"]["id"] == action["id"]
+
+    response = decide(case, items[0]["action"])
+
+    assert response.status_code == 409
+    assert response.json()["detail"] == "WORKFLOW_NOT_READY"
+
+    assert decide(
+        case, action, "reject"
+    ).json()["status"] == "REJECTED"
+
+    assert case.client.get(
+        "/api/actions/pending"
+    ).json() == []
+
+    case.draft.assert_not_called()
+
+def test_inbox_decision_uses_exact_saved_payload(case):
+    workflow, action = propose(case)
+
+    item = case.client.get(
+        "/api/actions/pending"
+    ).json()[0]
+
+    wrong_hash = post(
+        case,
+        f'/api/actions/{action["id"]}/approve',
+        {"payload_hash": "0" * 64},
+    )
+
+    assert wrong_hash.status_code == 409
+    assert wrong_hash.json()["detail"] == "PAYLOAD_MISMATCH"
+
+    case.draft.assert_not_called()
+
+    result = decide(case, item["action"])
+
+    assert result.status_code == 200
+    assert result.json()["status"] == "SUCCEEDED"
+
+    assert case.client.get(
+        "/api/actions/pending"
+    ).json() == []
+
+    assert decide(
+        case, item["action"]
+    ).status_code == 409
+
+    detail = case.client.get(
+        f'/api/workflows/{workflow["id"]}'
+    ).json()
+
+    assert detail["actions"][0]["status"] == "SUCCEEDED"
+
+    assert any(
+        event["event"] == "ACTION_APPROVED"
+        for event in detail["audit_events"]
+    )
+
+    case.draft.assert_called_once()
+
+@pytest.mark.parametrize("query", [
+    "limit=0",
+    "limit=51",
+    "offset=-1",
+])
+def test_inbox_rejects_invalid_pagination(case, query):
+    response = case.client.get(
+        f"/api/actions/pending?{query}"
+    )
+
+    assert response.status_code == 422
+    assert response.json() == {
+        "detail": "INVALID_REQUEST",
+    }
+
+    case.model.assert_not_called()

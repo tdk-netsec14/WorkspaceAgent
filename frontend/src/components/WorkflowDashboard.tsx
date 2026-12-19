@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-
+import ApprovalInbox from "./ApprovalInbox";
 import ActionReview, {
   operationError,
   StatusBadge,
@@ -186,6 +186,15 @@ export default function WorkflowDashboard({
 
   const currentDetail =
     detail?.key === detailKey ? detail : null;
+
+  const inboxRefreshKey = [
+    revision,
+    selectedId,
+    currentDetail?.data?.status,
+    currentDetail?.data?.actions
+      .map(action => `${action.id}:${action.status}`)
+      .join(","),
+  ].join(":");
 
   useEffect(() => {
     const controller = new AbortController();
@@ -429,6 +438,14 @@ export default function WorkflowDashboard({
             {operationNotice.message}
           </p>
         )}
+
+        <ApprovalInbox
+        refreshKey={inboxRefreshKey}
+        busy={operationBusy}
+        runOperation={runOperation}
+        onRefresh={refresh}
+        onAuthFailure={onAuthFailure}
+        />
 
         {!currentHistory ? (
           <p role="status">Loading workflows…</p>
