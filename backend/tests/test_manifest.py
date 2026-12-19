@@ -314,3 +314,196 @@ def test_valid_action_payloads():
     assert ApprovalRequest(
         payload_hash="a" * 64
     ).payload_hash == "a" * 64
+
+FLEXIBLE_NOW = datetime(2030, 1, 1, tzinfo=timezone.utc)
+
+
+@pytest.fixture
+def flexible_request_data():
+    return {
+        "request_id": str(uuid4()),
+        "request": "Perform the permitted workspace operations.",
+        "confirmed": True,
+        "timezone": "UTC",
+    }
+
+
+@pytest.mark.parametrize(
+    "sheet_fields",
+    [{}, {"sheet_url": None}],
+    ids=["omitted", "null"],
+)
+@pytest.mark.parametrize(
+    "draft,event,expected",
+    [
+        (
+            True,
+            False,
+            ("propose_draft",),
+        ),
+        (
+            False,
+            True,
+            ("check_availability", "propose_event"),
+        ),
+        (
+            True,
+            True,
+            (
+                "check_availability",
+                "propose_draft",
+                "propose_event",
+            ),
+        ),
+    ],
+)
+def test_workflow_without_sheet(
+    flexible_request_data,
+    sheet_fields,
+    draft,
+    event,
+    expected,
+):
+    data = {
+        **flexible_request_data,
+        **sheet_fields,
+        "allow_draft": draft,
+        "allow_event": event,
+    }
+
+    if draft:
+        data["recipient"] = "reviewer@example.com"
+
+    if event:
+        data.update({
+            "window_start": "2030-01-02T10:00:00Z",
+            "window_end": "2030-01-02T12:00:00Z",
+            "duration_minutes": 30,
+        })
+
+    request = WorkflowRequest(**data)
+    manifest = build_manifest(request, now=FLEXIBLE_NOW)
+
+    assert manifest.allowed_tools == expected
+    assert manifest.sheet_id is None
+    assert manifest.sheet_range is None
+
+    snapshot = manifest.model_dump(mode="json")
+    restored = ActionManifest.model_validate(snapshot)
+
+    assert restored == manifest
+
+
+@pytest.mark.parametrize(
+    "sheet_fields",
+    [{}, {"sheet_url": None}],
+)
+def test_workflow_without_permissions_rejected(
+    flexible_request_data,
+    sheet_fields,
+):
+    with pytest.raises(
+        ValidationError,
+        match="Select at least one workspace capability",
+    ):
+        WorkflowRequest(
+            **flexible_request_data,
+            **sheet_fields,
+        )
+
+
+@pytest.mark.parametrize(
+    "sheet_url",
+    [
+        "",
+        " ",
+        "https://docs.google.com.evil.example/spreadsheets/d/test/edit",
+    ],
+)
+def test_invalid_optional_sheet_rejected(
+    flexible_request_data,
+    sheet_url,
+):
+    with pytest.raises(ValidationError):
+        WorkflowRequest(
+            **flexible_request_data,
+            sheet_url=sheet_url,
+            allow_draft=True,
+            recipient="reviewer@example.com",
+        )
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"sheet_id": "example_sheet"},
+        {"sheet_range": "Tasks!A1:D51"},
+        {
+            "allowed_tools": [
+                "read_sheet",
+                "analyse_tasks",
+                "propose_draft",
+            ],
+        },
+        {
+            "recipient": None,
+            "allowed_tools": [],
+        },
+        {
+            "allowed_tools": [
+                "propose_draft",
+                "propose_event",
+            ],
+        },
+    ],
+)
+def test_flexible_manifest_scope_tampering(
+    flexible_request_data,
+    changes,
+):
+    request = WorkflowRequest(
+        **flexible_request_data,
+        allow_draft=True,
+        recipient="reviewer@example.com",
+    )
+
+    manifest = build_manifest(request, now=FLEXIBLE_NOW)
+    snapshot = manifest.model_dump(mode="json")
+
+    with pytest.raises(ValidationError):
+        ActionManifest.model_validate({
+            **snapshot,
+            **changes,
+        })
+
+
+def test_legacy_manifest_compatibility(
+    flexible_request_data,
+):
+    legacy = {
+        "allowed_tools": [
+            "read_sheet",
+            "analyse_tasks",
+        ],
+        "sheet_id": "test_sheet-123",
+        "sheet_range": "Tasks!A1:D51",
+        "recipient": None,
+        "calendar_id": None,
+        "timezone": "UTC",
+        "window_start": None,
+        "window_end": None,
+        "duration_minutes": None,
+    }
+
+    request = WorkflowRequest(
+        **flexible_request_data,
+        sheet_url=(
+            "https://docs.google.com/spreadsheets"
+            "/d/test_sheet-123/edit"
+        ),
+    )
+
+    manifest = build_manifest(request, now=FLEXIBLE_NOW)
+
+    assert manifest.model_dump(mode="json") == legacy
+    assert ActionManifest.model_validate(legacy) == manifest
