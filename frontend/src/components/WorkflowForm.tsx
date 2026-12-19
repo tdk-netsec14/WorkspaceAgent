@@ -19,6 +19,18 @@ import {
   type WorkflowReview,
 } from "../workflowInput";
 
+function formatManifestTime(
+  value: string | null,
+  timezone: string,
+): string {
+  if (!value) return "Not permitted";
+
+  return new Date(value).toLocaleString("en-IN", {
+    dateStyle: "medium",
+    timeStyle: "short",
+    timeZone: timezone,
+  });
+}
 export function ManifestScope({
   manifest,
 }: {
@@ -45,10 +57,26 @@ export function ManifestScope({
         {manifest.calendar_id && (
           <>
             <dt>Window start</dt>
-            <dd>{manifest.window_start}</dd>
+            <dd>
+            {formatManifestTime(
+            manifest.window_start,
+            manifest.timezone,
+             )}
+            <span className="metadata action-local-time">
+            UTC: {manifest.window_start}
+            </span>
+            </dd>
 
             <dt>Window end</dt>
-            <dd>{manifest.window_end}</dd>
+            <dd>
+            {formatManifestTime(
+            manifest.window_end,
+            manifest.timezone,
+            )}
+            <span className="metadata action-local-time">
+            UTC: {manifest.window_end}
+            </span>
+            </dd>
 
             <dt>Event duration</dt>
             <dd>{manifest.duration_minutes} minutes</dd>

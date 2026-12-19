@@ -1,16 +1,24 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+
+import ActionReview, {
+  operationError,
+  StatusBadge,
+  WorkflowRecovery,
+  type RunOperation,
+} from "./ActionReview";
+
 import WorkflowForm, { ManifestScope } from "./WorkflowForm";
+
 import {
   ApiError,
   errorMessage,
   getWorkflow,
   listWorkflows,
+  recoverActions,
 } from "../api";
 
 import type {
-  ActionStatus,
   WorkflowDetail,
-  WorkflowStatus,
   WorkflowSummary,
 } from "../types";
 
@@ -27,22 +35,14 @@ function dateLabel(value: string) {
   });
 }
 
-export function StatusBadge({
-  status,
-}: {
-  status: WorkflowStatus | ActionStatus;
-}) {
-  return (
-    <span className={`status-badge status-${status.toLowerCase()}`}>
-      {status}
-    </span>
-  );
-}
-
 function WorkflowDetailPanel({
   workflow,
+  busy,
+  runOperation,
 }: {
   workflow: WorkflowDetail;
+  busy: boolean;
+  runOperation: RunOperation;
 }) {
   const analysis = workflow.result?.analysis;
 
@@ -61,7 +61,7 @@ function WorkflowDetailPanel({
 
       <p className="metadata">
         Request ID: {workflow.request_id}
-        </p>
+      </p>
 
       {workflow.result?.stop_reason &&
         workflow.result.stop_reason !== "COMPLETED" && (
@@ -94,11 +94,11 @@ function WorkflowDetailPanel({
         </div>
       )}
 
-        <div className="detail-section">
-     <h4>Confirmed permissions</h4>
+      <div className="detail-section">
+        <h4>Confirmed permissions</h4>
 
-     <ManifestScope manifest={workflow.manifest} />
-    </div>
+        <ManifestScope manifest={workflow.manifest} />
+      </div>
 
       <div className="detail-section">
         <h4>External actions ({workflow.actions.length})</h4>
@@ -106,29 +106,25 @@ function WorkflowDetailPanel({
         {workflow.actions.length === 0 ? (
           <p>No actions proposed.</p>
         ) : (
-          <ul className="action-list">
+          <div className="action-reviews">
             {workflow.actions.map(action => (
-              <li key={action.id}>
-                <div>
-                  <strong>
-                    {action.kind === "GMAIL_DRAFT"
-                      ? "Gmail draft"
-                      : "Calendar event"}
-                  </strong>
-
-                  <p>
-                    {action.kind === "GMAIL_DRAFT"
-                      ? action.payload.subject
-                      : action.payload.title}
-                  </p>
-                </div>
-
-                <StatusBadge status={action.status} />
-              </li>
+              <ActionReview
+                key={`${action.id}:${action.payload_hash}:${action.status}:${action.reconciled_at}`}
+                action={action}
+                workflowStatus={workflow.status}
+                busy={busy}
+                runOperation={runOperation}
+              />
             ))}
-          </ul>
+          </div>
         )}
       </div>
+
+      <WorkflowRecovery
+        workflow={workflow}
+        busy={busy}
+        runOperation={runOperation}
+      />
 
       {workflow.result?.message && (
         <div className="detail-section">
@@ -168,6 +164,14 @@ export default function WorkflowDashboard({
   const [detail, setDetail] =
     useState<LoadResult<WorkflowDetail> | null>(null);
 
+  const [operationBusy, setOperationBusy] =
+    useState(false);
+
+  const [operationNotice, setOperationNotice] =
+    useState<{ message: string; error: boolean } | null>(null);
+
+  const operationInFlight = useRef(false);
+
   const historyKey = `${offset}:${revision}`;
 
   const currentHistory =
@@ -200,8 +204,10 @@ export default function WorkflowDashboard({
       .catch((error: unknown) => {
         if (controller.signal.aborted) return;
 
-        if (error instanceof ApiError &&
-          (error.status === 401 || error.status === 403)) {
+        if (
+          error instanceof ApiError &&
+          (error.status === 401 || error.status === 403)
+        ) {
           onAuthFailure(error.status);
           return;
         }
@@ -225,8 +231,14 @@ export default function WorkflowDashboard({
       .then(data => {
         if (!controller.signal.aborted) {
           setDetail(
-            data.id === selectedId
-              ? { key: detailKey, data }
+            data.id === selectedId &&
+              data.actions.every(
+                action => action.workflow_id === selectedId,
+              )
+              ? {
+                  key: detailKey,
+                  data,
+                }
               : {
                   key: detailKey,
                   error: "Unexpected workflow response.",
@@ -237,8 +249,10 @@ export default function WorkflowDashboard({
       .catch((error: unknown) => {
         if (controller.signal.aborted) return;
 
-        if (error instanceof ApiError &&
-          (error.status === 401 || error.status === 403)) {
+        if (
+          error instanceof ApiError &&
+          (error.status === 401 || error.status === 403)
+        ) {
           onAuthFailure(error.status);
           return;
         }
@@ -257,141 +271,224 @@ export default function WorkflowDashboard({
     setRevision(value => value + 1);
   }
 
-    function refreshLatest() {
-  setOffset(0);
-  refresh();
-}
+  const runOperation: RunOperation = async operation => {
+    if (operationInFlight.current) return;
 
-    function handleCreated(workflow: WorkflowDetail) {
-  setSelection(workflow.id);
-  setDetail(null);
-  refreshLatest();
+    operationInFlight.current = true;
+    setOperationBusy(true);
+    setOperationNotice(null);
+
+    try {
+      const message = await operation();
+
+      setOperationNotice({
+        message,
+        error: false,
+      });
+
+    } catch (error) {
+      if (
+        error instanceof ApiError &&
+        (error.status === 401 || error.status === 403)
+      ) {
+        onAuthFailure(error.status);
+        return;
+      }
+
+      setOperationNotice({
+        message:
+          operationError(error) +
+          " Check saved history before taking another action.",
+        error: true,
+      });
+
+    } finally {
+      operationInFlight.current = false;
+      setOperationBusy(false);
+      refresh();
+    }
+  };
+
+  function recoverExecutions() {
+    if (
+      operationInFlight.current ||
+      !window.confirm(
+        "Mark execution claims at least five minutes old in your account UNKNOWN? This does not retry any writes.",
+      )
+    ) {
+      return;
     }
 
+    void runOperation(async () => {
+      const count = await recoverActions();
+
+      return `${count} stale execution claim(s) marked UNKNOWN. Inspect their saved outcomes.`;
+    });
+  }
+
+  function refreshLatest() {
+    setOffset(0);
+    refresh();
+  }
+
+  function handleCreated(workflow: WorkflowDetail) {
+    setSelection(workflow.id);
+    setDetail(null);
+    refreshLatest();
+  }
+
   return (
-        <>
-    <WorkflowForm
-      onCreated={handleCreated}
-      onRefreshHistory={refreshLatest}
-      onAuthFailure={onAuthFailure}
-    />
+    <>
+      <WorkflowForm
+        onCreated={handleCreated}
+        onRefreshHistory={refreshLatest}
+        onAuthFailure={onAuthFailure}
+      />
 
-    <section
-      className="dashboard"
-      aria-labelledby="dashboard-heading"
-    >
-      <div className="dashboard-heading">
-        <div>
-          <h2 id="dashboard-heading">
-            Workflow dashboard
-          </h2>
+      <section
+        className="dashboard"
+        aria-labelledby="dashboard-heading"
+      >
+        <div className="dashboard-heading">
+          <div>
+            <h2 id="dashboard-heading">
+              Workflow dashboard
+            </h2>
 
-          <p>Review saved workflows and their recorded outcomes.</p>
+            <p>Review saved workflows and their recorded outcomes.</p>
+          </div>
+
+          <div className="dashboard-controls">
+            <button
+              type="button"
+              onClick={refresh}
+              disabled={!currentHistory || operationBusy}
+            >
+              Refresh
+            </button>
+
+            <button
+              type="button"
+              onClick={recoverExecutions}
+              disabled={operationBusy}
+            >
+              Recover stale executions
+            </button>
+          </div>
         </div>
 
-        <button
-          type="button"
-          onClick={refresh}
-          disabled={!currentHistory}
-        >
-          Refresh
-        </button>
-      </div>
+        {operationBusy && (
+          <p role="status">Processing action request…</p>
+        )}
 
-      {!currentHistory ? (
-        <p role="status">Loading workflows…</p>
-      ) : currentHistory.error ? (
-        <p className="notice" role="alert">
-          {currentHistory.error}
-        </p>
-      ) : (
-        <div className="dashboard-grid">
-
-          <nav
-            className="workflow-history"
-            aria-label="Workflow history"
+        {operationNotice && (
+          <p
+            className={operationNotice.error
+              ? "notice operation-notice"
+              : "operation-notice"}
+            role={operationNotice.error ? "alert" : "status"}
           >
-            <h3>Workflow history</h3>
+            {operationNotice.message}
+          </p>
+        )}
 
-            {rows.length === 0 ? (
-              <p>No workflows on this page.</p>
+        {!currentHistory ? (
+          <p role="status">Loading workflows…</p>
+        ) : currentHistory.error ? (
+          <p className="notice" role="alert">
+            {currentHistory.error}
+          </p>
+        ) : (
+          <div className="dashboard-grid">
+
+            <nav
+              className="workflow-history"
+              aria-label="Workflow history"
+            >
+              <h3>Workflow history</h3>
+
+              {rows.length === 0 ? (
+                <p>No workflows on this page.</p>
+              ) : (
+                <ul className="workflow-list">
+                  {rows.map(row => (
+                    <li key={row.id}>
+                      <button
+                        type="button"
+                        className="workflow-row"
+                        aria-pressed={selectedId === row.id}
+                        disabled={operationBusy}
+                        onClick={() => {
+                          setDetail(null);
+                          setSelection(row.id);
+
+                          if (selectedId === row.id) {
+                            refresh();
+                          }
+                        }}
+                      >
+                        <span className="request-preview">
+                          {row.request}
+                        </span>
+
+                        <span className="row-meta">
+                          <span>{dateLabel(row.created_at)}</span>
+                          <StatusBadge status={row.status} />
+                        </span>
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              )}
+
+              <div className="pagination">
+                <button
+                  type="button"
+                  disabled={offset === 0 || operationBusy}
+                  onClick={() =>
+                    setOffset(value => value - PAGE_SIZE)
+                  }
+                >
+                  Previous
+                </button>
+
+                <button
+                  type="button"
+                  disabled={
+                    rows.length < PAGE_SIZE || operationBusy
+                  }
+                  onClick={() =>
+                    setOffset(value => value + PAGE_SIZE)
+                  }
+                >
+                  Next
+                </button>
+              </div>
+            </nav>
+
+            {selectedId ? (
+              !currentDetail ? (
+                <p role="status">Loading workflow details…</p>
+              ) : currentDetail.error ? (
+                <p className="notice" role="alert">
+                  {currentDetail.error}
+                </p>
+              ) : (
+                currentDetail.data && (
+                  <WorkflowDetailPanel
+                    workflow={currentDetail.data}
+                    busy={operationBusy}
+                    runOperation={runOperation}
+                  />
+                )
+              )
             ) : (
-              <ul className="workflow-list">
-                {rows.map(row => (
-                  <li key={row.id}>
-                    <button
-                      type="button"
-                      className="workflow-row"
-                      aria-pressed={selectedId === row.id}
-                      onClick={() => {
-                        setDetail(null);
-                        setSelection(row.id);
-
-                        if (selectedId === row.id) {
-                          refresh();
-                        }
-                      }}
-                    >
-                      <span className="request-preview">
-                        {row.request}
-                      </span>
-
-                      <span className="row-meta">
-                        <span>{dateLabel(row.created_at)}</span>
-                        <StatusBadge status={row.status} />
-                      </span>
-                    </button>
-                  </li>
-                ))}
-              </ul>
+              <p>Select a workflow to view details.</p>
             )}
 
-            <div className="pagination">
-              <button
-                type="button"
-                disabled={offset === 0}
-                onClick={() =>
-                  setOffset(value => value - PAGE_SIZE)
-                }
-              >
-                Previous
-              </button>
-
-              <button
-                type="button"
-                disabled={rows.length < PAGE_SIZE}
-                onClick={() =>
-                  setOffset(value => value + PAGE_SIZE)
-                }
-              >
-                Next
-              </button>
-            </div>
-          </nav>
-
-          {selectedId ? (
-            !currentDetail ? (
-              <p role="status">
-                Loading workflow details…
-              </p>
-            ) : currentDetail.error ? (
-              <p className="notice" role="alert">
-                {currentDetail.error}
-              </p>
-            ) : (
-              currentDetail.data && (
-                <WorkflowDetailPanel
-                  workflow={currentDetail.data}
-                />
-              )
-            )
-          ) : (
-            <p>Select a workflow to view details.</p>
-          )}
-
-        </div>
-      )}
-        </section>
-  </>
-);
+          </div>
+        )}
+      </section>
+    </>
+  );
 }
