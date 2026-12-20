@@ -162,11 +162,16 @@ def run_workflow(workflow_id: UUID, owner_id: UUID) -> Workflow:
 
             if not calls:
                 message = response.output_text.strip()
-                if message:
+
+                if message and not result["steps"]:
+                    result["message"] = "No workspace tools were executed."
+                    stop_reason = "NO_TOOL_EXECUTED"
+                elif message:
                     result["message"] = message[:4000]
                     stop_reason = "COMPLETED"
                 else:
                     stop_reason = "EMPTY_MODEL_RESPONSE"
+
                 break
 
             if len(calls) != 1:
