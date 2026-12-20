@@ -17,6 +17,7 @@ from app.schemas import (
     StrictModel,
     UTCDateTime,
 )
+from app.schemas import RescheduleEventPayload
 from app.schemas import (
     ActionPayload,
     AddTaskPayload,
@@ -46,12 +47,16 @@ class ToolContext:
         default_factory=dict,
         repr=False,
     )
+    reschedule_candidates: dict[str, calendar.ListedEvent] | None = field(
+        default=None,
+        repr=False,
+    )
 
 
 @dataclass(frozen=True)
 class ToolResult:
     result: dict
-    proposal: ActionPayload | None = field(
+    proposal: ActionPayload | RescheduleEventPayload | None = field(
         default=None,
         repr=False,
     )
@@ -179,7 +184,7 @@ def validate_action_scope(
     manifest: ActionManifest,
     kind: str,
     payload: dict,
-) -> ActionPayload:
+) -> ActionPayload | RescheduleEventPayload:
     try:
         if kind == "GMAIL_DRAFT":
             if "propose_draft" not in manifest.allowed_tools:
@@ -239,6 +244,41 @@ def validate_action_scope(
                 raise PolicyDenied("SHEET_OUT_OF_SCOPE")
 
             return modification
+
+        if kind == "CALENDAR_RESCHEDULE":
+            if (
+                "propose_reschedule_event" not in manifest.allowed_tools
+                or "list_events" not in manifest.allowed_tools
+            ):
+                raise PolicyDenied("ACTION_NOT_ALLOWED")
+
+            event = RescheduleEventPayload.model_validate(payload)
+
+            if (
+                event.calendar_id != manifest.calendar_id
+                or event.timezone != manifest.timezone
+                or len(event.event_id) > 255
+                or manifest.calendar_list_start is None
+                or manifest.calendar_list_end is None
+                or event.old_start < manifest.calendar_list_start
+                or event.old_end > manifest.calendar_list_end
+                or event.start < manifest.calendar_list_start
+                or event.end > manifest.calendar_list_end
+            ):
+                raise PolicyDenied("EVENT_OUT_OF_SCOPE")
+
+            try:
+                calendar.validate_reschedule_times(
+                    event.old_start,
+                    event.old_end,
+                    event.start,
+                    event.end,
+                )
+
+            except GoogleAPIError as exc:
+                raise PolicyDenied(str(exc)) from None
+
+            return event
 
         raise PolicyDenied("ACTION_NOT_ALLOWED")
 
@@ -360,6 +400,14 @@ def _run_tool(
             manifest.calendar_list_end,
             manifest.timezone,
     )
+        context.reschedule_candidates = (
+            None
+            if truncated
+            else {
+                event.event_id: event
+                for event in events
+            }
+        )
 
         context.calendar_events = {
         event.event_id: event
@@ -477,6 +525,72 @@ def _run_tool(
 
         if payload.start <= now:
             raise PolicyDenied("SLOT_IN_PAST")
+
+        return ToolResult(
+            {"status": "PROPOSAL_READY"},
+            payload,
+        )
+    if name == "propose_reschedule_event":
+        if context.reschedule_candidates is None:
+            raise PolicyDenied("CALENDAR_LIST_INCOMPLETE")
+
+        event = context.reschedule_candidates.get(
+            args.event_id
+        )
+
+        if event is None:
+            raise PolicyDenied("EVENT_NOT_LISTED")
+
+        if (
+            not event.reschedulable
+            or event.all_day
+            or event.status != "confirmed"
+            or event.etag is None
+        ):
+            raise PolicyDenied("EVENT_NOT_RESCHEDULABLE")
+
+        try:
+            original = _Slot.model_validate({
+                "start": event.start,
+                "end": event.end,
+            })
+
+            end = args.start + (
+                original.end - original.start
+            )
+
+        except (ValidationError, OverflowError):
+            raise PolicyDenied("INVALID_ACTION_PAYLOAD") from None
+
+        payload = validate_action_scope(
+            manifest,
+            "CALENDAR_RESCHEDULE",
+            {
+                "event_id": event.event_id,
+                "title": event.title,
+                "etag": event.etag,
+                "old_start": original.start,
+                "old_end": original.end,
+                "start": args.start,
+                "end": end,
+                "calendar_id": manifest.calendar_id,
+                "timezone": manifest.timezone,
+            },
+        )
+
+        if min(payload.old_start, payload.start) <= now:
+            raise PolicyDenied("SLOT_IN_PAST")
+
+        if not calendar.reschedule_slot_is_free(
+            context.owner_id,
+            context.generation,
+            payload.old_start,
+            payload.old_end,
+            payload.start,
+            payload.end,
+            payload.timezone,
+        ):
+            raise PolicyDenied("SLOT_NO_LONGER_AVAILABLE")
 
         return ToolResult(
             {"status": "PROPOSAL_READY"},

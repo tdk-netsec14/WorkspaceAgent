@@ -5,7 +5,7 @@ from app.schemas import (
     AddTaskArguments,
     UpdateTaskStatusArguments,
 )
-
+from app.schemas import RescheduleEventArguments
 from app.schemas import (
     DraftArguments,
     EmptyArguments,
@@ -48,6 +48,14 @@ REGISTRY = MappingProxyType(
             "This is a read-only operation.",
             EmptyArguments,
             "read",
+        ),
+        "propose_reschedule_event": ToolSpec(
+            "Propose a new start time for an eligible event returned by list_events. "
+            "Use its event_id and an ISO datetime with an explicit timezone offset. "
+            "Preserve the original duration. Requires human approval.",
+            RescheduleEventArguments,
+            "proposal",
+            ("list_events",),
         ),
         "propose_draft": ToolSpec(
             "Propose a plain-text email draft for the confirmed recipient. "
