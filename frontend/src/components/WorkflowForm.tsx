@@ -47,6 +47,22 @@ export function ManifestScope({
 }: {
   manifest: ActionManifest;
 }) {
+  const canCreateEvent =
+    manifest.allowed_tools.includes("propose_event");
+
+  const canListEvents =
+    manifest.allowed_tools.includes("list_events");
+
+  const sheetWrites = [
+    manifest.allowed_tools.includes("propose_add_task")
+      ? "Add tasks"
+      : null,
+
+    manifest.allowed_tools.includes("propose_update_task_status")
+      ? "Update task statuses"
+      : null,
+  ].filter(Boolean);
+
   return (
     <>
       <dl className="scope-fields">
@@ -54,7 +70,16 @@ export function ManifestScope({
         <dd>{manifest.sheet_id ?? "Not permitted"}</dd>
 
         <dt>Read range</dt>
-      <dd>{manifest.sheet_range ?? "Not permitted"}</dd>
+        <dd>{manifest.sheet_range ?? "Not permitted"}</dd>
+
+        {manifest.sheet_id && (
+          <>
+            <dt>Spreadsheet writes</dt>
+            <dd>
+              {sheetWrites.join(", ") || "Not permitted"}
+            </dd>
+          </>
+        )}
 
         <dt>Draft recipient</dt>
         <dd>{manifest.recipient ?? "Not permitted"}</dd>
@@ -65,32 +90,67 @@ export function ManifestScope({
         <dt>Timezone</dt>
         <dd>{manifest.timezone}</dd>
 
-        {manifest.calendar_id && (
+        {canCreateEvent && (
           <>
             <dt>Window start</dt>
             <dd>
-            {formatManifestTime(
-            manifest.window_start,
-            manifest.timezone,
-             )}
-            <span className="metadata action-local-time">
-            UTC: {manifest.window_start}
-            </span>
+              {formatManifestTime(
+                manifest.window_start,
+                manifest.timezone,
+              )}
+              <span className="metadata action-local-time">
+                UTC: {manifest.window_start}
+              </span>
             </dd>
 
             <dt>Window end</dt>
             <dd>
-            {formatManifestTime(
-            manifest.window_end,
-            manifest.timezone,
-            )}
-            <span className="metadata action-local-time">
-            UTC: {manifest.window_end}
-            </span>
+              {formatManifestTime(
+                manifest.window_end,
+                manifest.timezone,
+              )}
+              <span className="metadata action-local-time">
+                UTC: {manifest.window_end}
+              </span>
             </dd>
 
             <dt>Event duration</dt>
             <dd>{manifest.duration_minutes} minutes</dd>
+          </>
+        )}
+
+        {canListEvents && (
+          <>
+            <dt>Calendar listing start</dt>
+            <dd>
+              {formatManifestTime(
+                manifest.calendar_list_start ?? null,
+                manifest.timezone,
+              )}
+              <span className="metadata action-local-time">
+                UTC: {manifest.calendar_list_start}
+              </span>
+            </dd>
+
+            <dt>Calendar listing end</dt>
+            <dd>
+              {formatManifestTime(
+                manifest.calendar_list_end ?? null,
+                manifest.timezone,
+              )}
+              <span className="metadata action-local-time">
+                UTC: {manifest.calendar_list_end}
+              </span>
+            </dd>
+
+            <dt>Rescheduling</dt>
+            <dd>
+              {manifest.allowed_tools.includes(
+                "propose_reschedule_event",
+              )
+                ? "Within the listing window, subject to approval"
+                : "Not permitted"}
+            </dd>
           </>
         )}
       </dl>
@@ -160,6 +220,12 @@ export default function WorkflowForm({
   const [error, setError] = useState("");
 
   const inFlight = useRef(false);
+  const requiresNewApprovalUI =
+  review?.manifest.allowed_tools.some(tool =>
+    tool === "propose_add_task" ||
+    tool === "propose_update_task_status" ||
+    tool === "propose_reschedule_event",
+  ) ?? false;
 
   useImperativeHandle(formRef, () => ({
   loadTemplate(template: AutomationTemplate): TemplateLoadResult {
@@ -184,16 +250,29 @@ export default function WorkflowForm({
 }), [busy, fields, review]);
 
   function update<K extends keyof WorkflowFields>(
-    key: K,
-    value: WorkflowFields[K],
-  ) {
-    setFields(previous => ({
+  key: K,
+  value: WorkflowFields[K],
+) {
+  setFields(previous => {
+    const next = {
       ...previous,
       [key]: value,
-    }));
+    };
 
-    setError("");
-  }
+    if (!next.allowSheet) {
+      next.allowAddTask = false;
+      next.allowUpdateTaskStatus = false;
+    }
+
+    if (!next.allowListEvents) {
+      next.allowRescheduleEvent = false;
+    }
+
+    return next;
+  });
+
+  setError("");
+}
 
   function prepare(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -236,9 +315,12 @@ export default function WorkflowForm({
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
 
-    if (!review || !confirmed || inFlight.current) {
-      return;
-    }
+    if (
+  !review ||
+  !confirmed ||
+  inFlight.current ||
+  requiresNewApprovalUI
+) return;
 
     inFlight.current = true;
 
@@ -331,7 +413,7 @@ export default function WorkflowForm({
             </p>
           )}
 
-          {review.manifest.calendar_id && (
+          {review.manifest.allowed_tools.includes("propose_event") && (
             <p className="fine">
               Local window ({timezone}):{" "}
               {fields.windowStart.replace("T", " ")} to{" "}
@@ -345,9 +427,19 @@ export default function WorkflowForm({
           <p className="fine">
             The server validates and stores the final permission
             scope. The agent may read permitted data and send
-            relevant content to the configured LLM. Creating a
-            draft or event requires separate approval.
+            relevant content to the configured LLM. All external writes require separate approval.
           </p>
+          {requiresNewApprovalUI && (
+        <p className="notice" role="status">
+          New write proposals are available for permission review.
+          Execution will be enabled after their approval views
+          are connected.
+        </p>
+        )}
+
+<p className="metadata">
+  Request ID: {review.body.request_id}
+</p>
 
           <p className="fine request-id">
             Request ID: {review.body.request_id}
@@ -378,7 +470,7 @@ export default function WorkflowForm({
             <button
               type="submit"
               className="primary"
-              disabled={!confirmed || busy}
+              disabled={!confirmed || busy || requiresNewApprovalUI}
             >
               {busy
                 ? "Starting workflow…"
@@ -491,6 +583,7 @@ export default function WorkflowForm({
                 className="capability-option"
                 data-selected={fields.allowEvent}
               >
+                
                 <input
                   type="checkbox"
                   checked={fields.allowEvent}
@@ -504,6 +597,23 @@ export default function WorkflowForm({
                   <small>Check and propose a slot</small>
                 </span>
               </label>
+              <label
+  className="capability-option"
+  data-selected={fields.allowListEvents}
+>
+  <input
+    type="checkbox"
+    checked={fields.allowListEvents}
+    onChange={event =>
+      update("allowListEvents", event.target.checked)
+    }
+  />
+
+  <span>
+    <strong>Calendar listing</strong>
+    <small>List upcoming meetings</small>
+  </span>
+</label>
             </div>
 
             {fields.allowSheet && (
@@ -526,6 +636,35 @@ export default function WorkflowForm({
                 <p className="fine">
                   Reads {SHEET_RANGE}, up to 50 task rows.
                 </p>
+                <label className="check-field">
+  <input
+    type="checkbox"
+    checked={fields.allowAddTask}
+    onChange={event =>
+      update("allowAddTask", event.target.checked)
+    }
+  />
+
+  Add new tasks (approval required)
+</label>
+
+<label className="check-field">
+  <input
+    type="checkbox"
+    checked={fields.allowUpdateTaskStatus}
+    onChange={event =>
+      update("allowUpdateTaskStatus", event.target.checked)
+    }
+  />
+
+  Update task statuses (approval required)
+</label>
+
+{(fields.allowAddTask || fields.allowUpdateTaskStatus) && (
+  <p className="fine">
+    Spreadsheet writes require the Google Sheets write permission.
+  </p>
+)}
               </>
             )}
 
@@ -590,6 +729,60 @@ export default function WorkflowForm({
                 </label>
               </div>
             )}
+            {fields.allowListEvents && (
+  <>
+    <div className="calendar-fields">
+      <label className="form-field">
+        Listing starts ({timezone})
+
+        <input
+          type="datetime-local"
+          required
+          value={fields.calendarListStart}
+          onChange={event =>
+            update("calendarListStart", event.target.value)
+          }
+        />
+      </label>
+
+      <label className="form-field">
+        Listing ends ({timezone})
+
+        <input
+          type="datetime-local"
+          required
+          value={fields.calendarListEnd}
+          onChange={event =>
+            update("calendarListEnd", event.target.value)
+          }
+        />
+      </label>
+    </div>
+
+    <p className="fine">
+      Select a window of up to seven days.
+    </p>
+
+    <label className="check-field">
+      <input
+        type="checkbox"
+        checked={fields.allowRescheduleEvent}
+        onChange={event =>
+          update("allowRescheduleEvent", event.target.checked)
+        }
+      />
+
+      Reschedule existing events (approval required)
+    </label>
+
+    {fields.allowRescheduleEvent && (
+      <p className="fine">
+        Both the original event and new time must be inside
+        this window. The meeting duration cannot change.
+      </p>
+    )}
+  </>
+)}
           </fieldset>
 
           <div className="composer-footer">

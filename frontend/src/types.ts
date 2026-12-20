@@ -20,7 +20,11 @@ export type ToolName =
   | "analyse_tasks"
   | "check_availability"
   | "propose_draft"
-  | "propose_event";
+  | "propose_event"
+  | "propose_add_task"
+  | "propose_update_task_status"
+  | "list_events"
+  | "propose_reschedule_event";
 
 export interface WorkflowRequest {
   request_id: string;
@@ -29,6 +33,12 @@ export interface WorkflowRequest {
   sheet_url: string | null;
   allow_draft: boolean;
   allow_event: boolean;
+  allow_add_task?: boolean;
+  allow_update_task_status?: boolean;
+  allow_list_events?: boolean;
+  allow_reschedule_event?: boolean;
+  calendar_list_start?: string;
+  calendar_list_end?: string;
   recipient?: string;
   timezone: string;
   window_start?: string;
@@ -39,13 +49,15 @@ export interface WorkflowRequest {
 export interface ActionManifest {
   allowed_tools: ToolName[];
   sheet_id: string | null;
-sheet_range: string | null;
+  sheet_range: string | null;
   recipient: string | null;
-  calendar_id: "primary" | null;
+  calendar_id: string | null;
   timezone: string;
   window_start: string | null;
   window_end: string | null;
   duration_minutes: number | null;
+  calendar_list_start?: string | null;
+  calendar_list_end?: string | null;
 }
 
 export interface Analysis {

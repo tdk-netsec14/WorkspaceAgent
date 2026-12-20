@@ -49,6 +49,10 @@ const tools = [
   "check_availability",
   "propose_draft",
   "propose_event",
+  "propose_add_task",
+  "propose_update_task_status",
+  "list_events",
+  "propose_reschedule_event",
 ];
 
 function isAccount(v: unknown): v is Account {
@@ -75,7 +79,12 @@ function isManifest(v: unknown): v is ActionManifest {
     text(v.timezone) &&
     (v.window_start === null || dateTime(v.window_start)) &&
     (v.window_end === null || dateTime(v.window_end)) &&
-    (v.duration_minutes === null || count(v.duration_minutes));
+    (v.duration_minutes === null || count(v.duration_minutes)) &&
+(v.allowed_tools.includes("list_events")
+  ? dateTime(v.calendar_list_start) &&
+    dateTime(v.calendar_list_end)
+  : v.calendar_list_start == null &&
+    v.calendar_list_end == null);
 }
 
 function isSlot(v: unknown): v is Slot {
