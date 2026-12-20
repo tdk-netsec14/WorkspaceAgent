@@ -726,3 +726,140 @@ main.workspace {
     width: 100%;
   }
 }
+
+/* Persisted execution trace and audit history */
+.execution-timeline {
+  padding: 14px 0 0;
+  margin: 16px 0 0;
+  border: 0;
+  border-top: 1px solid var(--line);
+  border-radius: 0;
+  background: transparent;
+}
+
+.trace-steps {
+  display: grid;
+  gap: 8px;
+  padding-left: 26px;
+  margin: 12px 0;
+}
+
+.trace-step,
+.audit-record {
+  min-width: 0;
+  border: 1px solid var(--line);
+  background: #132037;
+  border-radius: 8px;
+  padding: 12px;
+  overflow-wrap: anywhere;
+}
+
+.trace-heading {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.trace-heading h5 {
+  font-size: 14px;
+  margin: 0;
+}
+
+.trace-heading code {
+  font-size: 13px;
+  color: var(--accent);
+}
+
+.trace-status {
+  border: 1px solid currentColor;
+  border-radius: 5px;
+  padding: 3px 7px;
+  font-size: 11px;
+  font-weight: 700;
+  overflow-wrap: anywhere;
+}
+
+.trace-success { color: #86efac; }
+.trace-warning { color: #fde68a; }
+.trace-danger { color: #fca5a5; }
+.trace-neutral { color: #cbd5e1; }
+
+.trace-reason {
+  color: #fde68a;
+  overflow-wrap: anywhere;
+}
+
+.audit-toolbar {
+  display: flex;
+  align-items: flex-end;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 12px 0;
+}
+
+.audit-filter {
+  display: grid;
+  gap: 6px;
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.audit-filter select {
+  max-width: 100%;
+  padding: 9px 12px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: #132037;
+  color: #f1f5f9;
+  font: inherit;
+}
+
+.audit-toolbar p {
+  margin: 0;
+}
+
+.audit-events {
+  display: grid;
+  gap: 8px;
+  list-style: none;
+  margin: 12px 0;
+  padding: 4px;
+  max-height: 520px;
+  overflow-y: auto;
+  border-left: 2px solid var(--line);
+}
+
+.audit-time time,
+.audit-time span {
+  display: block;
+}
+
+.audit-facts {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 2fr);
+  font-size: 13px;
+  gap: 6px 12px;
+  margin: 8px 0 0;
+}
+
+.audit-facts dt {
+  color: var(--muted);
+}
+
+.audit-facts dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 600px) {
+  .audit-facts {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .audit-filter {
+    width: 100%;
+  }
+}

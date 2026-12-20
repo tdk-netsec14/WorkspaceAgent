@@ -8,7 +8,7 @@ import ActionReview, {
 } from "./ActionReview";
 
 import WorkflowForm, { ManifestScope } from "./WorkflowForm";
-
+import ExecutionTimeline from "./ExecutionTimeline";
 import {
   ApiError,
   errorMessage,
@@ -136,11 +136,8 @@ function WorkflowDetailPanel({
         </div>
       )}
 
-      <p className="metadata">
-        {workflow.result?.model_calls ?? 0} model calls ·{" "}
-        {workflow.audit_events.length}
-        {workflow.audit_events_truncated ? "+" : ""} audit events
-      </p>
+      <ExecutionTimeline key={workflow.id} workflow={workflow} />
+      
     </article>
   );
 }
