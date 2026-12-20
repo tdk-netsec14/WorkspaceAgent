@@ -1,3 +1,6 @@
+import WorkspaceShell, {
+  type WorkspacePage,
+} from "./components/WorkspaceShell";
 import { useCallback, useEffect, useState } from "react";
 import WorkflowDashboard from "./components/WorkflowDashboard";
 import {
@@ -36,6 +39,8 @@ function Service({
 }
 
 export default function App() {
+  const [page, setPage] =
+  useState<WorkspacePage>("workspace");
   const [account, setAccount] = useState<State>("checking");
   const [busy, setBusy] = useState(false);
   const [backend, setBackend] = useState<boolean>();
@@ -149,10 +154,131 @@ export default function App() {
     : "Security check failed. Refresh the page.");
   }, []);
   
-  const user = typeof account === "object" ? account : null;
+    const user = typeof account === "object" ? account : null;
+
+  const accountPanel = (
+    <section
+      className={user?.connected ? "connected-account" : undefined}
+      aria-labelledby="account"
+      aria-busy={busy}
+    >
+      <p className="label">Google Workspace</p>
+
+      {user?.connected ? (
+        <h2 id="account">Account connected</h2>
+      ) : (
+        <h1 id="account">
+          {account === "checking"
+            ? "Checking your account…"
+            : account === "unavailable"
+              ? "Account status unavailable"
+              : "Connect your account"}
+        </h1>
+      )}
+
+      {!user?.connected && notice && (
+        <p className="notice" role="status">
+          {notice}
+        </p>
+      )}
+
+      {user && <p className="email">{user.email}</p>}
+
+      {account === "unavailable" && (
+        <button onClick={() => location.reload()}>
+          Refresh status
+        </button>
+      )}
+
+      {(user || account === "signed-out") && (
+        <>
+          <p>
+            WorkspaceAgent requests access to read Google Sheets,
+            check calendar availability, create Gmail drafts
+            and add calendar events.
+          </p>
+
+          <p>
+            Google grants broader permissions, including sending
+            email. WorkspaceAgent has no email sending feature.
+          </p>
+
+          <div className="controls">
+            {!user?.connected && !busy && (
+              <a className="primary" href="/api/auth/google">
+                {user
+                  ? "Reconnect Google account"
+                  : "Connect Google account"}
+              </a>
+            )}
+
+            {user && (
+              <button
+                disabled={busy}
+                onClick={handleDisconnect}
+              >
+                {busy ? "Disconnecting…" : "Disconnect"}
+              </button>
+            )}
+          </div>
+
+          {user && (
+            <p className="fine">
+              Disconnect removes credentials from WorkspaceAgent.
+              To revoke access at Google, visit{" "}
+              <a
+                href="https://myaccount.google.com/connections"
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                Google Account connections
+              </a>.
+            </p>
+          )}
+        </>
+      )}
+    </section>
+  );
+
+  const serviceStatus = (
+    <aside aria-label="System status">
+      <Service name="FastAPI backend" online={backend} />
+      <Service name="PostgreSQL database" online={database} />
+    </aside>
+  );
+
+  if (user?.connected) {
+    return (
+      <WorkspaceShell
+        page={page}
+        onNavigate={setPage}
+        email={user.email}
+        disabled={busy}
+      >
+        {notice && (
+          <p className="notice" role="status">
+            {notice}
+          </p>
+        )}
+
+        <div hidden={page !== "integrations"}>
+          {accountPanel}
+          {serviceStatus}
+        </div>
+
+        {!busy && (
+          <WorkflowDashboard
+            page={page}
+            onOpenHistory={() => setPage("history")}
+            onAuthFailure={handleAuthFailure}
+          />
+        )}
+      </WorkspaceShell>
+    );
+  }
 
   return (
-    <main className={user?.connected ? "workspace" : undefined}>
+    <main className="auth-screen">
       <header>
         <svg
           viewBox="0 0 32 36"
@@ -163,103 +289,11 @@ export default function App() {
           <path d="M16 2 29 7v10q0 10-13 17Q3 27 3 17V7Z" />
           <path d="m10 17 4 4 8-9" />
         </svg>
-
         WorkspaceAgent
       </header>
 
-      <section
-      className={user?.connected ? "connected-account" : undefined}
-      aria-labelledby="account"
-      aria-busy={busy}
->
-        <p className="label">Google Workspace</p>
-
-        <h1 id="account">
-          {user?.connected
-            ? "Account connected"
-            : account === "checking"
-              ? "Checking your account…"
-              : account === "unavailable"
-                ? "Account status unavailable"
-                : "Connect your account"}
-        </h1>
-
-        {notice && (
-          <p className="notice" role="status">
-            {notice}
-          </p>
-        )}
-
-        {user && <p className="email">{user.email}</p>}
-
-        {account === "unavailable" && (
-          <button onClick={() => location.reload()}>
-            Refresh status
-          </button>
-        )}
-
-        {(user || account === "signed-out") && (
-          <>
-            <p>
-              WorkspaceAgent requests access to read Google
-              Sheets, check calendar availability, create Gmail
-              drafts and add calendar events.
-            </p>
-
-            <p>
-              Google grants broader permissions, including
-              sending email. WorkspaceAgent has no email
-              sending feature.
-            </p>
-
-            <div className="controls">
-              {!user?.connected && !busy && (
-                <a
-                  className="primary"
-                  href="/api/auth/google"
-                >
-                  {user
-                    ? "Reconnect Google account"
-                    : "Connect Google account"}
-                </a>
-              )}
-
-              {user && (
-                <button
-                  disabled={busy}
-                  onClick={handleDisconnect}
-                >
-                  {busy ? "Disconnecting…" : "Disconnect"}
-                </button>
-              )}
-            </div>
-
-            {user && (
-              <p className="fine">
-                Disconnect removes credentials from
-                WorkspaceAgent. To revoke access at Google,
-                visit{" "}
-                <a
-                  href="https://myaccount.google.com/connections"
-                  target="_blank"
-                  rel="noopener noreferrer"
-                >
-                  Google Account connections
-                </a>.
-              </p>
-            )}
-          </>
-        )}
-      </section>
-
-      {user?.connected && !busy && (
-      <WorkflowDashboard onAuthFailure={handleAuthFailure} />
-      )}
-      
-      <aside aria-label="System status">
-        <Service name="FastAPI backend" online={backend} />
-        <Service name="PostgreSQL database" online={database} />
-      </aside>
+      {accountPanel}
+      {serviceStatus}
     </main>
   );
 }

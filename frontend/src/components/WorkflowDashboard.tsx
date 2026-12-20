@@ -6,7 +6,7 @@ import ActionReview, {
   WorkflowRecovery,
   type RunOperation,
 } from "./ActionReview";
-
+import type { WorkspacePage } from "./WorkspaceShell";
 import WorkflowForm, { ManifestScope } from "./WorkflowForm";
 import ExecutionTimeline from "./ExecutionTimeline";
 import {
@@ -144,10 +144,14 @@ function WorkflowDetailPanel({
 }
 
 interface Props {
+  page: WorkspacePage;
+  onOpenHistory: () => void;
   onAuthFailure: (status: 401 | 403) => void;
 }
 
 export default function WorkflowDashboard({
+  page,
+  onOpenHistory,
   onAuthFailure,
 }: Props) {
   const [offset, setOffset] = useState(0);
@@ -378,30 +382,62 @@ export default function WorkflowDashboard({
     refresh();
   }
 
-  function handleCreated(workflow: WorkflowDetail) {
+    function handleCreated(workflow: WorkflowDetail) {
     setSelection(workflow.id);
     setDetail(null);
     refreshLatest();
+    onOpenHistory();
   }
 
   return (
     <>
-      <WorkflowForm
-        onCreated={handleCreated}
-        onRefreshHistory={refreshLatest}
-        onAuthFailure={onAuthFailure}
-      />
+      <div hidden={page !== "workspace"}>
+        <WorkflowForm
+          onCreated={handleCreated}
+          onRefreshHistory={refreshLatest}
+          onAuthFailure={onAuthFailure}
+        />
+      </div>
+
+      {operationBusy && (
+        <p role="status">Processing action request…</p>
+      )}
+
+      {operationNotice && (
+        <p
+          className={
+            operationNotice.error
+              ? "notice operation-notice"
+              : "operation-notice"
+          }
+          role={operationNotice.error ? "alert" : "status"}
+        >
+          {operationNotice.message}
+        </p>
+      )}
+
+      <section
+        className="dashboard approvals-page"
+        hidden={page !== "approvals"}
+        aria-label="Pending approvals"
+      >
+        <ApprovalInbox
+          refreshKey={inboxRefreshKey}
+          busy={operationBusy}
+          runOperation={runOperation}
+          onRefresh={refresh}
+          onAuthFailure={onAuthFailure}
+        />
+      </section>
 
       <section
         className="dashboard"
+        hidden={page !== "history"}
         aria-labelledby="dashboard-heading"
       >
         <div className="dashboard-heading">
           <div>
-            <h2 id="dashboard-heading">
-              Workflow dashboard
-            </h2>
-
+            <h2 id="dashboard-heading">Workflow dashboard</h2>
             <p>Review saved workflows and their recorded outcomes.</p>
           </div>
 
@@ -424,29 +460,6 @@ export default function WorkflowDashboard({
           </div>
         </div>
 
-        {operationBusy && (
-          <p role="status">Processing action request…</p>
-        )}
-
-        {operationNotice && (
-          <p
-            className={operationNotice.error
-              ? "notice operation-notice"
-              : "operation-notice"}
-            role={operationNotice.error ? "alert" : "status"}
-          >
-            {operationNotice.message}
-          </p>
-        )}
-
-        <ApprovalInbox
-        refreshKey={inboxRefreshKey}
-        busy={operationBusy}
-        runOperation={runOperation}
-        onRefresh={refresh}
-        onAuthFailure={onAuthFailure}
-        />
-
         {!currentHistory ? (
           <p role="status">Loading workflows…</p>
         ) : currentHistory.error ? (
@@ -455,7 +468,6 @@ export default function WorkflowDashboard({
           </p>
         ) : (
           <div className="dashboard-grid">
-
             <nav
               className="workflow-history"
               aria-label="Workflow history"
@@ -487,7 +499,10 @@ export default function WorkflowDashboard({
                         </span>
 
                         <span className="row-meta">
-                          <span>{dateLabel(row.created_at)}</span>
+                          <span>
+                            {dateLabel(row.created_at)}
+                          </span>
+
                           <StatusBadge status={row.status} />
                         </span>
                       </button>
@@ -540,7 +555,6 @@ export default function WorkflowDashboard({
             ) : (
               <p>Select a workflow to view details.</p>
             )}
-
           </div>
         )}
       </section>
