@@ -1,4 +1,15 @@
-import { useRef, useState, type FormEvent } from "react";
+import {
+  useImperativeHandle,
+  useRef,
+  useState,
+  type FormEvent,
+  type Ref,
+} from "react";
+
+import {
+  fieldsForTemplate,
+  type AutomationTemplate,
+} from "../automationTemplates";
 
 import {
   ApiError,
@@ -92,8 +103,13 @@ export function ManifestScope({
     </>
   );
 }
+type TemplateLoadResult = "loaded" | "blocked" | "cancelled";
 
+export interface WorkflowFormHandle {
+  loadTemplate: (template: AutomationTemplate) => TemplateLoadResult;
+}
 interface Props {
+  formRef: Ref<WorkflowFormHandle>;
   onCreated: (workflow: WorkflowDetail) => void;
   onRefreshHistory: () => void;
   onAuthFailure: (status: 401 | 403) => void;
@@ -122,6 +138,7 @@ function submissionError(error: unknown): string {
 }
 
 export default function WorkflowForm({
+  formRef,
   onCreated,
   onRefreshHistory,
   onAuthFailure,
@@ -143,6 +160,28 @@ export default function WorkflowForm({
   const [error, setError] = useState("");
 
   const inFlight = useRef(false);
+
+  useImperativeHandle(formRef, () => ({
+  loadTemplate(template: AutomationTemplate): TemplateLoadResult {
+    if (inFlight.current || busy || review !== null) {
+      return "blocked";
+    }
+
+    if (fields !== initialFields && !window.confirm(
+      "Replace the current request? Previously entered resource fields will be cleared.",
+    )) {
+      return "cancelled";
+    }
+
+    setFields(fieldsForTemplate(template));
+    setError("");
+    setConfirmed(false);
+    setAttempted(false);
+    setUncertain(false);
+
+    return "loaded";
+  },
+}), [busy, fields, review]);
 
   function update<K extends keyof WorkflowFields>(
     key: K,
