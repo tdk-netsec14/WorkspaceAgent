@@ -1,4 +1,5 @@
-from datetime import datetime, timedelta, timezone
+import re
+from datetime import date, datetime, timedelta, timezone
 from typing import Annotated, Literal, Self
 from uuid import UUID
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -19,7 +20,7 @@ from pydantic import (
 from app.tools.calendar import validate_window
 from app.tools.gmail import validate_draft_content, validate_recipient
 from app.tools.google import GoogleAPIError
-from app.tools.sheets import parse_sheet_url
+from app.tools.sheets import SHEET_ID, parse_sheet_url
 
 
 def _parse_datetime(value: object) -> datetime:
@@ -245,6 +246,139 @@ class EventPayload(EventArguments):
     calendar_id: Literal["primary"]
     timezone: TimezoneName
 
+def _clean_task_text(value: str) -> str:
+    if not value.strip() or not value.isprintable():
+        raise ValueError("Invalid task text")
+    return value.strip()
+
+
+def _parse_task_date(value: object) -> date:
+    if type(value) is date:
+        return value
+
+    if isinstance(value, str) and re.fullmatch(
+        r"[0-9]{4}-[0-9]{2}-[0-9]{2}", value
+    ):
+        return date.fromisoformat(value)
+
+    raise ValueError("Use YYYY-MM-DD")
+
+
+TaskName = Annotated[
+    str,
+    Field(strict=True, min_length=1, max_length=200),
+    AfterValidator(_clean_task_text),
+]
+
+TaskOwner = Annotated[
+    str,
+    Field(strict=True, min_length=1, max_length=100),
+    AfterValidator(_clean_task_text),
+]
+
+TaskDate = Annotated[
+    date,
+    BeforeValidator(_parse_task_date),
+]
+
+TaskStatus = Literal[
+    "Pending",
+    "In progress",
+    "Completed",
+]
+
+SpreadsheetId = Annotated[
+    str,
+    Field(strict=True, pattern=rf"^{SHEET_ID}$"),
+]
+
+CalendarEventId = Annotated[
+    str,
+    Field(strict=True, pattern=r"^[A-Za-z0-9_-]{1,1024}$"),
+]
+
+EventETag = Annotated[
+    str,
+    Field(
+        strict=True,
+        max_length=256,
+        pattern=r'^"[\x21\x23-\x7E]+"$',
+    ),
+]
+
+
+class AddTaskArguments(StrictModel):
+    task: TaskName
+    owner: TaskOwner
+    due_date: TaskDate
+
+
+class UpdateTaskStatusArguments(StrictModel):
+    task: TaskName
+    new_status: TaskStatus
+
+
+class RescheduleEventArguments(StrictModel):
+    event_id: CalendarEventId
+    start: UTCDateTime
+
+
+class AddTaskPayload(AddTaskArguments):
+    sheet_id: SpreadsheetId
+    status: Literal["Pending"]
+
+
+class TaskSnapshot(AddTaskArguments):
+    status: TaskStatus
+
+
+class UpdateTaskStatusPayload(StrictModel):
+    sheet_id: SpreadsheetId
+    row_number: Annotated[StrictInt, Field(ge=2, le=51)]
+    previous: TaskSnapshot
+    new_status: TaskStatus
+
+    @model_validator(mode="after")
+    def validate_change(self) -> Self:
+        if self.previous.status == self.new_status:
+            raise ValueError("Task status is unchanged")
+
+        return self
+
+
+class RescheduleEventPayload(RescheduleEventArguments):
+    calendar_id: Literal["primary"]
+    timezone: TimezoneName
+
+    title: Annotated[
+        str,
+        Field(strict=True, min_length=1, max_length=120),
+        AfterValidator(_clean_task_text),
+    ]
+
+    etag: EventETag
+    old_start: UTCDateTime
+    old_end: UTCDateTime
+    end: UTCDateTime
+
+    @model_validator(mode="after")
+    def validate_change(self) -> Self:
+        duration = self.old_end - self.old_start
+        seconds = duration.total_seconds()
+
+        if not 900 <= seconds <= 7200 or seconds % 60:
+            raise ValueError("Invalid event duration")
+
+        if (
+            self.end - self.start != duration
+            or self.start == self.old_start
+        ):
+            raise ValueError(
+                "Rescheduling must preserve duration "
+                "and change the start time"
+            )
+
+        return self
 
 class ApprovalRequest(StrictModel):
     payload_hash: str = Field(
