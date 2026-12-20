@@ -213,6 +213,8 @@ def run_workflow(workflow_id: UUID, owner_id: UUID) -> Workflow:
                     result["analysis"] = output["data"]
                 elif call.name == "check_availability":
                     result["availability"] = output["data"]
+                elif call.name == "list_events":
+                    result["calendar_events"] = output["data"]
 
             result["steps"].append({
                 "tool": tool_name,

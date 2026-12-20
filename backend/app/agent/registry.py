@@ -19,35 +19,46 @@ class ToolSpec:
     requires: tuple[ToolName, ...] = ()
 
 
-REGISTRY = MappingProxyType({
-    "read_sheet": ToolSpec(
-        "Read the confirmed task spreadsheet. Returns the row count.",
-        EmptyArguments,
-        "read",
-    ),
-    "analyse_tasks": ToolSpec(
-        "Calculate task statistics and overdue tasks from the successful sheet read.",
-        EmptyArguments,
-        "local",
-        ("read_sheet",),
-    ),
-    "check_availability": ToolSpec(
-        "Find the first free meeting slot in the confirmed primary calendar window.",
-        EmptyArguments,
-        "read",
-    ),
-    "propose_draft": ToolSpec(
-        "Propose a plain-text email draft for the confirmed recipient. "
-        "Analyse tasks first if a spreadsheet is in scope. Requires approval.",
-        DraftArguments, "proposal",
-    ),
-    "propose_event": ToolSpec(
-        "Propose a calendar block using the exact available start and end. Requires approval.",
-        EventArguments,
-        "proposal",
-        ("check_availability",),
-    ),
-})
+REGISTRY = MappingProxyType(
+    {
+        "read_sheet": ToolSpec(
+            "Read the confirmed task spreadsheet. Returns the row count.",
+            EmptyArguments,
+            "read",
+        ),
+        "analyse_tasks": ToolSpec(
+            "Calculate task statistics and overdue tasks from the successful sheet read.",
+            EmptyArguments,
+            "local",
+            ("read_sheet",),
+        ),
+        "check_availability": ToolSpec(
+            "Find the first free meeting slot in the confirmed primary calendar window.",
+            EmptyArguments,
+            "read",
+        ),
+        "list_events": ToolSpec(
+            "List upcoming or ongoing events in the confirmed "
+            "primary calendar viewing window. Returns at most "
+            "25 events and indicates whether results are partial. "
+            "This is a read-only operation.",
+            EmptyArguments,
+            "read",
+        ),
+        "propose_draft": ToolSpec(
+            "Propose a plain-text email draft for the confirmed recipient. "
+            "Analyse tasks first if a spreadsheet is in scope. Requires approval.",
+            DraftArguments,
+            "proposal",
+        ),
+        "propose_event": ToolSpec(
+            "Propose a calendar block using the exact available start and end. Requires approval.",
+            EventArguments,
+            "proposal",
+            ("check_availability",),
+        ),
+    }
+)
 
 
 def model_tools(manifest: ActionManifest) -> list[dict]:

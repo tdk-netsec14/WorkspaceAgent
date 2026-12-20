@@ -37,6 +37,10 @@ class ToolContext:
     tasks: list[TaskRow] | None = field(default=None, repr=False)
     slot: tuple[datetime, datetime] | None = None
     completed: set[str] = field(default_factory=set)
+    calendar_events: dict[str, calendar.ListedEvent] = field(
+        default_factory=dict,
+        repr=False,
+    )
 
 
 @dataclass(frozen=True)
@@ -298,6 +302,48 @@ def _run_tool(
             "status": "OK",
             "data": {"slot": slot},
         })
+    if name == "list_events":
+        if (
+        manifest.calendar_id != "primary"
+        or manifest.calendar_list_start is None
+        or manifest.calendar_list_end is None
+    ):
+            raise PolicyDenied("TOOL_NOT_ALLOWED")
+
+        if manifest.calendar_list_end <= now:
+            raise PolicyDenied(
+            "CALENDAR_LIST_WINDOW_IN_PAST"
+        )
+
+        start = max(
+            manifest.calendar_list_start,
+            now,
+    )
+
+        events, truncated = calendar.list_events(
+            context.owner_id,
+            context.generation,
+            start,
+            manifest.calendar_list_end,
+            manifest.timezone,
+    )
+
+        context.calendar_events = {
+        event.event_id: event
+        for event in events
+        }
+
+        return ToolResult({
+            "status": "OK",
+            "data": {
+                "events": [
+                event.public()
+                for event in events
+                ],
+                "truncated": truncated,
+            },
+            "data_is_untrusted": True,
+        })
 
     if name == "propose_draft":
         payload = validate_action_scope(
@@ -342,26 +388,31 @@ def _run_tool(
     raise PolicyDenied("TOOL_NOT_ALLOWED")
 
 
-SAFE_READ_ERRORS = frozenset({
-    "RECONNECT_REQUIRED",
-    "CREDENTIAL_STORE_UNAVAILABLE",
-    "GOOGLE_REFRESH_FAILED",
-    "INVALID_REFRESH_RESPONSE",
-    "GOOGLE_ACCESS_DENIED",
-    "GOOGLE_RATE_LIMITED",
-    "GOOGLE_RESOURCE_NOT_FOUND",
-    "GOOGLE_REQUEST_REJECTED",
-    "SHEET_LAYOUT_UNAVAILABLE",
-    "SHEET_NOT_FOUND",
-    "INVALID_SHEET_HEADERS",
-    "SHEET_TOO_LARGE",
-    "INVALID_TASK_ROW",
-    "TASK_FIELD_TOO_LONG",
-    "INVALID_TASK_STATUS",
-    "INVALID_DUE_DATE",
-    "INVALID_SHEET_RESPONSE",
-    "CALENDAR_AVAILABILITY_UNAVAILABLE",
-})
+SAFE_READ_ERRORS = frozenset(
+    {
+        "RECONNECT_REQUIRED",
+        "CREDENTIAL_STORE_UNAVAILABLE",
+        "GOOGLE_REFRESH_FAILED",
+        "INVALID_REFRESH_RESPONSE",
+        "GOOGLE_ACCESS_DENIED",
+        "GOOGLE_RATE_LIMITED",
+        "GOOGLE_RESOURCE_NOT_FOUND",
+        "GOOGLE_REQUEST_REJECTED",
+        "SHEET_LAYOUT_UNAVAILABLE",
+        "SHEET_NOT_FOUND",
+        "INVALID_SHEET_HEADERS",
+        "SHEET_TOO_LARGE",
+        "INVALID_TASK_ROW",
+        "TASK_FIELD_TOO_LONG",
+        "INVALID_TASK_STATUS",
+        "INVALID_DUE_DATE",
+        "INVALID_SHEET_RESPONSE",
+        "CALENDAR_AVAILABILITY_UNAVAILABLE",
+        "CALENDAR_LIST_FAILED",
+        "INVALID_CALENDAR_LIST_WINDOW",
+        "INVALID_TIMEZONE",
+    }
+)
 
 
 def dispatch_tool(
