@@ -1,5 +1,6 @@
 import httpx
 import re
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
 from uuid import UUID
@@ -519,3 +520,227 @@ def list_events(
         AttributeError,
     ):
         raise GoogleAPIError("CALENDAR_LIST_FAILED") from None
+
+
+def validate_reschedule_times(
+    old_start: datetime,
+    old_end: datetime,
+    start: datetime,
+    end: datetime,
+) -> tuple[datetime, datetime, datetime, datetime]:
+    old_start, old_end = validate_window(old_start, old_end)
+    start, end = validate_window(start, end)
+
+    duration = old_end - old_start
+    seconds = duration.total_seconds()
+
+    if not 900 <= seconds <= 7200 or seconds % 60 or end - start != duration:
+        raise GoogleAPIError("INVALID_EVENT_DURATION")
+
+    if start < old_end and old_start < end:
+        raise GoogleAPIError("SLOT_OVERLAPS_ORIGINAL")
+
+    return old_start, old_end, start, end
+
+
+def reschedule_slot_is_free(
+    owner_id: UUID,
+    generation: UUID,
+    old_start: datetime,
+    old_end: datetime,
+    start: datetime,
+    end: datetime,
+    timezone_name: str,
+) -> bool:
+    _, _, start, end = validate_reschedule_times(
+        old_start,
+        old_end,
+        start,
+        end,
+    )
+
+    return (
+        check_availability(
+            owner_id,
+            generation,
+            start,
+            end,
+            int((end - start).total_seconds() // 60),
+            timezone_name,
+        )
+        is not None
+    )
+
+
+def reschedule_event(
+    owner_id: UUID,
+    generation: UUID,
+    *,
+    event_id: str,
+    etag: str,
+    title: str,
+    old_start: datetime,
+    old_end: datetime,
+    start: datetime,
+    end: datetime,
+    timezone_name: str,
+    before_write: Callable[[], None],
+) -> str:
+    old_start, old_end, start, end = validate_reschedule_times(
+        old_start,
+        old_end,
+        start,
+        end,
+    )
+
+    zone = _zone(timezone_name)
+
+    if (
+        not isinstance(event_id, str)
+        or not re.fullmatch(r"[A-Za-z0-9_-]{1,255}", event_id)
+        or not isinstance(etag, str)
+        or len(etag) > 256
+        or not re.fullmatch(r'"[\x21\x23-\x7E]+"', etag)
+    ):
+        raise GoogleAPIError("INVALID_RESCHEDULE_TARGET")
+
+    if min(old_start, start) <= datetime.now(timezone.utc):
+        raise GoogleAPIError("CALENDAR_EVENT_STALE")
+
+    token = get_google_access_token(owner_id, generation)
+
+    url = "https://www.googleapis.com/calendar/v3/calendars/primary/events/" + event_id
+
+    headers = {"Authorization": f"Bearer {token}"}
+
+    try:
+        response = httpx.get(
+            url,
+            headers=headers,
+            params={
+                "fields": (
+                    "id,etag,status,summary,start,end,eventType,organizer(self),"
+                    "attendees(email),attendeesOmitted,recurrence,recurringEventId,"
+                    "locked,endTimeUnspecified"
+                ),
+            },
+            timeout=10,
+            follow_redirects=False,
+        )
+
+    except httpx.RequestError:
+        raise GoogleAPIError("CALENDAR_LOOKUP_FAILED") from None
+
+    if response.status_code in {404, 410}:
+        raise GoogleAPIError("CALENDAR_EVENT_STALE")
+
+    if not response.is_success:
+        raise GoogleAPIError("CALENDAR_LOOKUP_FAILED")
+
+    try:
+        current = _listed_event(
+            response.json(),
+            old_start,
+            old_end,
+            zone,
+            zone,
+        )
+
+    except (
+        KeyError,
+        TypeError,
+        ValueError,
+        OverflowError,
+        AttributeError,
+    ):
+        raise GoogleAPIError("CALENDAR_LOOKUP_FAILED") from None
+
+    if (
+        current is None
+        or not current.reschedulable
+        or current.event_id != event_id
+        or current.etag != etag
+        or current.title != title
+        or _utc(datetime.fromisoformat(current.start)) != old_start
+        or _utc(datetime.fromisoformat(current.end)) != old_end
+    ):
+        raise GoogleAPIError("CALENDAR_EVENT_STALE")
+
+    if not reschedule_slot_is_free(
+        owner_id,
+        generation,
+        old_start,
+        old_end,
+        start,
+        end,
+        timezone_name,
+    ):
+        raise GoogleAPIError("SLOT_NO_LONGER_AVAILABLE")
+
+    if min(old_start, start) <= datetime.now(timezone.utc):
+        raise GoogleAPIError("CALENDAR_EVENT_STALE")
+
+    before_write()
+
+    try:
+        response = httpx.patch(
+            url,
+            headers={**headers, "If-Match": etag},
+            params={
+                "sendUpdates": "none",
+                "supportsAttachments": "true",
+                "conferenceDataVersion": 1,
+                "fields": "id,status,summary,start,end",
+            },
+            json={
+                "start": {
+                    "dateTime": start.astimezone(zone).isoformat(),
+                    "timeZone": timezone_name,
+                },
+                "end": {
+                    "dateTime": end.astimezone(zone).isoformat(),
+                    "timeZone": timezone_name,
+                },
+            },
+            timeout=10,
+            follow_redirects=False,
+        )
+
+    except httpx.RequestError:
+        raise GoogleAPIError("GOOGLE_WRITE_UNKNOWN") from None
+
+    if response.status_code in {404, 410, 412}:
+        raise GoogleAPIError("CALENDAR_EVENT_STALE")
+
+    if not response.is_success:
+        errors = {
+            400: "GOOGLE_REQUEST_REJECTED",
+            401: "RECONNECT_REQUIRED",
+            403: "GOOGLE_ACCESS_DENIED",
+            429: "GOOGLE_RATE_LIMITED",
+        }
+
+        raise GoogleAPIError(errors.get(response.status_code, "GOOGLE_WRITE_UNKNOWN"))
+
+    try:
+        data = response.json()
+
+        if (
+            data["id"] != event_id
+            or data["status"] != "confirmed"
+            or data["summary"] != title
+            or _utc(datetime.fromisoformat(data["start"]["dateTime"])) != start
+            or _utc(datetime.fromisoformat(data["end"]["dateTime"])) != end
+        ):
+            raise ValueError
+
+    except (
+        KeyError,
+        TypeError,
+        ValueError,
+        OverflowError,
+        AttributeError,
+    ):
+        raise GoogleAPIError("GOOGLE_WRITE_UNKNOWN") from None
+
+    return event_id
