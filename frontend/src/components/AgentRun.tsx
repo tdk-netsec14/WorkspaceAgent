@@ -1,12 +1,17 @@
-import { StatusBadge } from "./ActionReview";
-import type { WorkflowDetail } from "../types";
+import ActionReview, {
+  StatusBadge,
+  type RunOperation,
+} from "./ActionReview";
+import { ManifestScope } from "./WorkflowForm";
 import ExecutionTimeline from "./ExecutionTimeline";
+import type { WorkflowDetail } from "../types";
 
 interface Props {
   request: string;
   workflow: WorkflowDetail | null;
   error?: string;
   busy: boolean;
+  runOperation: RunOperation;
   onRefresh: () => void;
   onOpenHistory: () => void;
   onNewRequest: () => void;
@@ -17,6 +22,7 @@ export default function AgentRun({
   workflow,
   error,
   busy,
+  runOperation,
   onRefresh,
   onOpenHistory,
   onNewRequest,
@@ -24,7 +30,7 @@ export default function AgentRun({
   const running = workflow?.status === "RUNNING";
 
   const pending = workflow?.actions.filter(
-    action => action.status === "PENDING"
+    action => action.status === "PENDING",
   ).length ?? 0;
 
   return (
@@ -58,20 +64,29 @@ export default function AgentRun({
         </div>
 
         {error ? (
-          <p className="notice" role="alert">
-            {error}
-          </p>
+          <p className="notice" role="alert">{error}</p>
         ) : !workflow ? (
-          <p role="status">
-            Loading saved execution…
-          </p>
+          <p role="status">Loading saved execution…</p>
         ) : (
           <>
+            <details className="inline-manifest">
+              <summary>Confirmed permissions</summary>
+
+              <div className="inline-manifest-body">
+                <ManifestScope manifest={workflow.manifest} />
+
+                <p className="fine">
+                  This is the saved workflow scope.
+                  External writes require separate approval.
+                </p>
+              </div>
+            </details>
+
             <ExecutionTimeline
-  key={workflow.id}
-  workflow={workflow}
-  showAudit={false}
-/>
+              key={workflow.id}
+              workflow={workflow}
+              showAudit={false}
+            />
 
             {workflow.result?.stop_reason &&
               workflow.result.stop_reason !== "COMPLETED" && (
@@ -90,37 +105,43 @@ export default function AgentRun({
               </>
             ) : !running && (
               <p>
-                No AI summary was saved. Inspect the execution
-                in History.
+                No AI summary was saved.
+                Inspect the execution in History.
               </p>
             )}
 
             {workflow.actions.length > 0 && (
-  <div className="detail-section">
-    <h4>Current action statuses</h4>
+              <section
+                className="detail-section inline-approvals"
+                aria-labelledby="inline-approvals-heading"
+              >
+                <h4 id="inline-approvals-heading">
+                  External actions ({workflow.actions.length})
+                </h4>
 
-    <ul className="action-status-list">
-      {workflow.actions.map(action => (
-        <li key={action.id}>
-          <span>
-            {action.kind === "GMAIL_DRAFT"
-              ? "Gmail draft"
-              : "Calendar event"}
-          </span>
+                {pending > 0 && (
+                  <p className="approval-reminder">
+                    {pending} action(s) recorded as pending.
+                    Review the exact payload before approving.
+                    You can also manage these proposals in Approvals.
+                  </p>
+                )}
 
-          <StatusBadge status={action.status} />
-        </li>
-      ))}
-    </ul>
-  </div>
-)}
-
-            {pending > 0 && (
-              <p className="approval-reminder">
-                {pending} action(s) recorded as pending.
-                Review the exact payloads in Approvals
-                or History.
-              </p>
+                <ul className="action-status-list inline-action-list">
+                  {workflow.actions.map(action => (
+                    <li
+                      key={`${action.id}:${action.payload_hash}:${action.status}:${action.reconciled_at}:${workflow.status}`}
+                    >
+                      <ActionReview
+                        action={action}
+                        workflowStatus={workflow.status}
+                        busy={busy}
+                        runOperation={runOperation}
+                      />
+                    </li>
+                  ))}
+                </ul>
+              </section>
             )}
           </>
         )}
@@ -137,12 +158,7 @@ export default function AgentRun({
           <button
             type="button"
             className="primary"
-            disabled={
-              busy ||
-              !workflow ||
-              running ||
-              !!error
-            }
+            disabled={busy || !workflow || running || !!error}
             onClick={onNewRequest}
           >
             New request

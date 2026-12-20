@@ -828,3 +828,49 @@ details[open] > .tool-summary::after {
   font-size: 14px;
   flex: 1 1 240px;
 }
+/* Inline permissions and action approvals */
+
+.inline-manifest {
+  margin: 16px 0;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: #fff;
+}
+
+.inline-manifest > summary {
+  padding: 12px 14px;
+  cursor: pointer;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.inline-manifest-body {
+  border-top: 1px solid var(--line);
+  padding: 14px;
+}
+
+.inline-manifest-body .fine {
+  margin: 12px 0 0;
+}
+
+.inline-action-list > li {
+  display: block;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+
+.inline-action-list .action-review {
+  background: #fff;
+}
+
+.inline-action-list .action-review .controls {
+  flex-wrap: wrap;
+}
+
+@media (max-width: 600px) {
+  .inline-action-list .action-payload {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
