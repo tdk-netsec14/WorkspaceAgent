@@ -1,4 +1,5 @@
 from app.security.audit import record_event
+
 import hashlib
 import json
 from contextlib import contextmanager
@@ -28,6 +29,7 @@ from app.schemas import (
     EventPayload,
     ManualReconciliationRequest,
 )
+from app.schemas import RescheduleEventPayload
 from app.schemas import (
     ActionPayload,
     AddTaskPayload,
@@ -63,7 +65,9 @@ class _Claim:
     owner_id: UUID
     generation: UUID
     payload_hash: str
-    payload: DraftPayload | EventPayload = field(repr=False)
+    payload: ActionPayload | RescheduleEventPayload = field(
+        repr=False,
+    )
 
 
 @contextmanager
@@ -212,7 +216,7 @@ def _validated_payload(
     manifest: ActionManifest,
     kind: str,
     payload: dict,
-) -> DraftPayload | EventPayload:
+) -> ActionPayload | RescheduleEventPayload:
     try:
         return validate_action_scope(manifest, kind, payload)
 
@@ -259,6 +263,12 @@ def stage_action(
             "propose_update_task_status",
         )
 
+    elif isinstance(proposal, RescheduleEventPayload):
+        kind, tool = (
+            "CALENDAR_RESCHEDULE",
+            "propose_reschedule_event",
+        )
+
     else:
         raise ApprovalError("INVALID_PROPOSAL")
 
@@ -296,7 +306,36 @@ def stage_action(
                 raise ApprovalError("SLOT_MISMATCH")
 
             expires_at = min(expires_at, proposal.start)
+        if isinstance(proposal, RescheduleEventPayload):
+            candidate = (context.reschedule_candidates or {}).get(proposal.event_id)
 
+            if (
+                "list_events" not in context.completed
+                or candidate is None
+                or not candidate.reschedulable
+                or candidate.all_day
+                or candidate.status != "confirmed"
+                or candidate.etag != proposal.etag
+                or candidate.title != proposal.title
+            ):
+                raise ApprovalError("INVALID_PROPOSAL")
+
+            try:
+                original_start = datetime.fromisoformat(candidate.start)
+
+                original_end = datetime.fromisoformat(candidate.end)
+
+            except (TypeError, ValueError, OverflowError):
+                raise ApprovalError("INVALID_PROPOSAL") from None
+
+            if original_start != proposal.old_start or original_end != proposal.old_end:
+                raise ApprovalError("INVALID_PROPOSAL")
+
+            expires_at = min(
+                expires_at,
+                proposal.old_start,
+                proposal.start,
+            )
         if expires_at <= now:
             raise ApprovalError("PROPOSAL_EXPIRED")
 
@@ -333,7 +372,7 @@ def stage_action(
 def _require_execution_scope(
     db: DBSession,
     action: Action,
-) -> tuple[Workflow, DraftPayload | EventPayload]:
+) -> tuple[Workflow, ActionPayload | RescheduleEventPayload]:
     workflow = _get_workflow(
         db,
         action.owner_id,
@@ -355,6 +394,30 @@ def _require_execution_scope(
         raise ApprovalError("PAYLOAD_MISMATCH")
 
     return workflow, payload
+
+
+def _conflicting_action_kinds(
+    kind: str,
+) -> tuple[str, ...]:
+    if kind in {
+        "SHEET_ADD_TASK",
+        "SHEET_UPDATE_STATUS",
+    }:
+        return (
+            "SHEET_ADD_TASK",
+            "SHEET_UPDATE_STATUS",
+        )
+
+    if kind in {
+        "CALENDAR_EVENT",
+        "CALENDAR_RESCHEDULE",
+    }:
+        return (
+            "CALENDAR_EVENT",
+            "CALENDAR_RESCHEDULE",
+        )
+
+    return (kind,)
 
 
 def _record_decision(
@@ -428,7 +491,9 @@ def _record_decision(
             select(Action.id)
             .where(
                 Action.owner_id == auth.user_id,
-                kind_filter,
+                Action.kind.in_(
+                _conflicting_action_kinds(action.kind)
+                    ),
                 Action.status == "UNKNOWN",
                 Action.reconciled_at.is_(None),
             )
@@ -438,7 +503,16 @@ def _record_decision(
         if unresolved is not None:
             raise ApprovalError("UNRESOLVED_ACTION")
 
-        if isinstance(payload, EventPayload) and payload.start <= now:
+        if (
+            isinstance(payload, EventPayload)
+            and payload.start <= now
+        ) or (
+            isinstance(payload, RescheduleEventPayload)
+            and min(
+                payload.old_start,
+                payload.start,
+            ) <= now
+        ):
             action.status = "STALE"
             action.error_code = "SLOT_IN_PAST"
             _audit_action(db, action, "ACTION_STALE")
@@ -530,7 +604,16 @@ def _verify_claim(
         if action.expires_at <= now:
             raise ApprovalError("APPROVAL_EXPIRED")
 
-        if isinstance(payload, EventPayload) and payload.start <= now:
+        if (
+            isinstance(payload, EventPayload)
+            and payload.start <= now
+        ) or (
+            isinstance(payload, RescheduleEventPayload)
+            and min(
+                payload.old_start,
+                payload.start,
+            ) <= now
+        ):
             raise ApprovalError("SLOT_IN_PAST")
 
 
@@ -604,6 +687,139 @@ DEFINITE_WRITE_FAILURES = frozenset(
         "SHEET_PRECHECK_FAILED",
     }
 )
+def _execute_reschedule(
+    auth: AuthContext,
+    claim: _Claim,
+    payload: RescheduleEventPayload,
+) -> Action:
+    try:
+        _verify_claim(auth, claim)
+
+    except ApprovalError as exc:
+        return _finish(
+            claim,
+            "STALE",
+            exc.code,
+        )
+
+    except Exception:
+        return _finish(
+            claim,
+            "FAILED",
+            "PRE_EXECUTION_CHECK_FAILED",
+        )
+
+    write_authorized = False
+
+    def before_write():
+        nonlocal write_authorized
+
+        _verify_claim(auth, claim)
+
+        write_authorized = True
+
+    try:
+        provider_id = calendar.reschedule_event(
+            claim.owner_id,
+            claim.generation,
+            event_id=payload.event_id,
+            etag=payload.etag,
+            title=payload.title,
+            old_start=payload.old_start,
+            old_end=payload.old_end,
+            start=payload.start,
+            end=payload.end,
+            timezone_name=payload.timezone,
+            before_write=before_write,
+        )
+
+    except ApprovalError as exc:
+        if not write_authorized:
+            return _finish(
+                claim,
+                "STALE",
+                exc.code,
+            )
+
+        return _finish(
+            claim,
+            "UNKNOWN",
+            "GOOGLE_WRITE_UNKNOWN",
+        )
+
+    except GoogleAPIError as exc:
+        code = str(exc)
+
+        if code in {
+            "CALENDAR_EVENT_STALE",
+            "SLOT_NO_LONGER_AVAILABLE",
+        }:
+            return _finish(
+                claim,
+                "STALE",
+                code,
+            )
+
+        if code in DEFINITE_WRITE_FAILURES:
+            return _finish(
+                claim,
+                "FAILED",
+                code,
+            )
+
+        if not write_authorized and code != "GOOGLE_WRITE_UNKNOWN":
+            if code in {
+                "CALENDAR_LOOKUP_FAILED",
+                "CALENDAR_AVAILABILITY_UNAVAILABLE",
+            }:
+                return _finish(
+                    claim,
+                    "FAILED",
+                    code,
+                )
+
+            return _finish(
+                claim,
+                "FAILED",
+                "PRE_EXECUTION_CHECK_FAILED",
+            )
+
+        return _finish(
+            claim,
+            "UNKNOWN",
+            "GOOGLE_WRITE_UNKNOWN",
+        )
+
+    except Exception:
+        if not write_authorized:
+            return _finish(
+                claim,
+                "FAILED",
+                "PRE_EXECUTION_CHECK_FAILED",
+            )
+
+        return _finish(
+            claim,
+            "UNKNOWN",
+            "GOOGLE_WRITE_UNKNOWN",
+        )
+
+    if (
+        not write_authorized
+        or not isinstance(provider_id, str)
+        or provider_id != payload.event_id
+    ):
+        return _finish(
+            claim,
+            "UNKNOWN",
+            "GOOGLE_WRITE_UNKNOWN",
+        )
+
+    return _finish(
+        claim,
+        "SUCCEEDED",
+        provider_id=provider_id,
+    )
 
 
 def _execute(
@@ -611,7 +827,13 @@ def _execute(
     claim: _Claim,
 ) -> Action:
     payload = claim.payload
-
+    
+    if isinstance(payload, RescheduleEventPayload):
+        return _execute_reschedule(
+            auth,
+            claim,
+            payload,
+        )
     try:
         _verify_claim(auth, claim)
         available = True
