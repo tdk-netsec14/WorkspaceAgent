@@ -1,5 +1,7 @@
 import { useEffect, useState } from "react";
 import ActionReview, {
+  actionLabels,
+  actionTitle,
   StatusBadge,
   type RunOperation,
 } from "./ActionReview";
@@ -15,8 +17,11 @@ const PAGE_SIZE = 10;
 
 const actionFilters = [
   { value: "all", label: "All types" },
-  { value: "GMAIL_DRAFT", label: "Gmail draft" },
-  { value: "CALENDAR_EVENT", label: "Calendar event" },
+
+  ...Object.entries(actionLabels).map(([value, label]) => ({
+    value,
+    label,
+  })),
 ];
 
 interface Props {
@@ -59,9 +64,7 @@ export default function ApprovalInbox({
   const query = search.trim().toLowerCase();
 
   const visibleItems = items.filter(({ action, workflow }) => {
-    const title = action.kind === "GMAIL_DRAFT"
-      ? action.payload.subject
-      : action.payload.title;
+    const title = actionTitle(action);
 
     return (
       (kind === "all" || action.kind === kind) &&
@@ -143,7 +146,7 @@ export default function ApprovalInbox({
           <div className="inbox-list-panel">
             <PageFilters
               searchLabel="Search proposals on this page"
-              placeholder="Subject, title, request or ID"
+              placeholder="Subject, task, title, request or ID"
               filterLabel="Proposal type"
               search={search}
               filter={kind}
@@ -178,18 +181,10 @@ export default function ApprovalInbox({
                     disabled={busy}
                     onClick={() => setSelected(action.id)}
                   >
-                    <strong>
-                      {action.kind === "GMAIL_DRAFT"
-                        ? action.payload.subject
-                        : action.payload.title}
-                    </strong>
+                    <strong>{actionTitle(action)}</strong>
 
                     <span className="row-meta">
-                      <span>
-                        {action.kind === "GMAIL_DRAFT"
-                          ? "Gmail draft"
-                          : "Calendar event"}
-                      </span>
+                      <span>{actionLabels[action.kind]}</span>
 
                       <StatusBadge status={action.status} />
                     </span>

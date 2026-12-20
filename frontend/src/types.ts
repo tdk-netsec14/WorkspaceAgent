@@ -109,6 +109,18 @@ interface ActionFields {
   updated_at: string;
 }
 
+export type TaskStatus =
+  | "Pending"
+  | "In progress"
+  | "Completed";
+
+export interface TaskSnapshot {
+  task: string;
+  owner: string;
+  due_date: string;
+  status: TaskStatus;
+}
+
 export type ActionView = ActionFields & (
   | {
       kind: "GMAIL_DRAFT";
@@ -124,6 +136,34 @@ export type ActionView = ActionFields & (
         title: string;
         calendar_id: "primary";
         timezone: string;
+      };
+    }
+  | {
+      kind: "SHEET_ADD_TASK";
+      payload: TaskSnapshot & {
+        sheet_id: string;
+        status: "Pending";
+      };
+    }
+  | {
+      kind: "SHEET_UPDATE_STATUS";
+      payload: {
+        sheet_id: string;
+        row_number: number;
+        previous: TaskSnapshot;
+        new_status: TaskStatus;
+      };
+    }
+  | {
+      kind: "CALENDAR_RESCHEDULE";
+      payload: Slot & {
+        event_id: string;
+        etag: string;
+        title: string;
+        calendar_id: "primary";
+        timezone: string;
+        old_start: string;
+        old_end: string;
       };
     }
 );

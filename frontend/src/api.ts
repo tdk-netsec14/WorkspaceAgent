@@ -126,13 +126,59 @@ function isResult(v: unknown): v is WorkflowResult {
     (v.model_calls === undefined || count(v.model_calls)) &&
     (v.stop_reason === undefined || nullableText(v.stop_reason));
 }
+const taskStatuses = [
+  "Pending",
+  "In progress",
+  "Completed",
+];
 
+function isTaskDate(value: unknown): boolean {
+  if (
+    !text(value) ||
+    !/^\d{4}-\d{2}-\d{2}$/.test(value)
+  ) return false;
+
+  const date = new Date(value + "T00:00:00Z");
+
+  return Number.isFinite(date.getTime()) &&
+    date.toISOString().slice(0, 10) === value;
+}
+
+function isTaskFields(
+  p: Record<string, unknown>,
+): boolean {
+  return (
+    text(p.task) &&
+    p.task.trim().length > 0 &&
+    p.task.length <= 200 &&
+    text(p.owner) &&
+    p.owner.trim().length > 0 &&
+    p.owner.length <= 100 &&
+    isTaskDate(p.due_date) &&
+    oneOf(p.status, taskStatuses)
+  );
+}
+
+function isSheetId(value: unknown): boolean {
+  return text(value) &&
+    /^[A-Za-z0-9_-]{1,128}$/.test(value);
+}
 function isAction(v: unknown): v is ActionView {
-  if (!object(v) || !uuid(v.id) || !uuid(v.workflow_id) ||
-    !text(v.payload_hash) || !/^[0-9a-f]{64}$/.test(v.payload_hash) ||
+  if (
+    !object(v) ||
+    !uuid(v.id) ||
+    !uuid(v.workflow_id) ||
+    !text(v.payload_hash) ||
+    !/^[0-9a-f]{64}$/.test(v.payload_hash) ||
     !oneOf(v.status, [
-      "PENDING", "EXECUTING", "SUCCEEDED", "REJECTED",
-      "EXPIRED", "FAILED", "STALE", "UNKNOWN",
+      "PENDING",
+      "EXECUTING",
+      "SUCCEEDED",
+      "REJECTED",
+      "EXPIRED",
+      "FAILED",
+      "STALE",
+      "UNKNOWN",
     ]) ||
     !dateTime(v.expires_at) ||
     !dateTime(v.created_at) ||
@@ -141,19 +187,81 @@ function isAction(v: unknown): v is ActionView {
     !(v.reconciled_at === null || dateTime(v.reconciled_at)) ||
     !nullableText(v.provider_id) ||
     !nullableText(v.error_code) ||
-    !object(v.payload)) {
+    !object(v.payload)
+  ) {
     return false;
   }
 
   const p = v.payload;
 
   if (v.kind === "GMAIL_DRAFT") {
-    return text(p.recipient) && text(p.subject) && text(p.body);
+    return text(p.recipient) &&
+      text(p.subject) &&
+      text(p.body);
   }
 
-  return v.kind === "CALENDAR_EVENT" && text(p.title) &&
-    p.calendar_id === "primary" && text(p.timezone) &&
-    dateTime(p.start) && dateTime(p.end);
+  if (v.kind === "CALENDAR_EVENT") {
+    return text(p.title) &&
+      p.calendar_id === "primary" &&
+      text(p.timezone) &&
+      dateTime(p.start) &&
+      dateTime(p.end);
+  }
+
+  if (v.kind === "SHEET_ADD_TASK") {
+    return isSheetId(p.sheet_id) &&
+      isTaskFields(p) &&
+      p.status === "Pending";
+  }
+
+  if (v.kind === "SHEET_UPDATE_STATUS") {
+    return isSheetId(p.sheet_id) &&
+      count(p.row_number) &&
+      p.row_number >= 2 &&
+      p.row_number <= 51 &&
+      object(p.previous) &&
+      isTaskFields(p.previous) &&
+      oneOf(p.new_status, taskStatuses) &&
+      p.previous.status !== p.new_status;
+  }
+
+  if (v.kind === "CALENDAR_RESCHEDULE") {
+    if (
+      p.calendar_id !== "primary" ||
+      !text(p.title) ||
+      !p.title.trim() ||
+      p.title.length > 120 ||
+      !text(p.timezone) ||
+      !p.timezone.trim() ||
+      !text(p.event_id) ||
+      !/^[A-Za-z0-9_-]{1,1024}$/.test(p.event_id) ||
+      !text(p.etag) ||
+      !/^"[\x21\x23-\x7E]+"$/.test(p.etag) ||
+      p.etag.length > 256 ||
+      !dateTime(p.old_start) ||
+      !dateTime(p.old_end) ||
+      !dateTime(p.start) ||
+      !dateTime(p.end)
+    ) {
+      return false;
+    }
+
+    const oldDuration =
+      Date.parse(p.old_end) - Date.parse(p.old_start);
+
+    const newDuration =
+      Date.parse(p.end) - Date.parse(p.start);
+
+    return (
+      oldDuration >= 15 * 60_000 &&
+      oldDuration <= 120 * 60_000 &&
+      oldDuration % 60_000 === 0 &&
+      newDuration === oldDuration &&
+      Date.parse(p.start) !== Date.parse(p.old_start)
+    );
+  }
+
+  return false;
 }
 
 function isAudit(v: unknown): v is AuditEvent {

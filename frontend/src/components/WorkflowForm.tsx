@@ -220,12 +220,7 @@ export default function WorkflowForm({
   const [error, setError] = useState("");
 
   const inFlight = useRef(false);
-  const requiresNewApprovalUI =
-  review?.manifest.allowed_tools.some(tool =>
-    tool === "propose_add_task" ||
-    tool === "propose_update_task_status" ||
-    tool === "propose_reschedule_event",
-  ) ?? false;
+  
 
   useImperativeHandle(formRef, () => ({
   loadTemplate(template: AutomationTemplate): TemplateLoadResult {
@@ -315,12 +310,7 @@ export default function WorkflowForm({
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
 
-    if (
-  !review ||
-  !confirmed ||
-  inFlight.current ||
-  requiresNewApprovalUI
-) return;
+    if (!review || !confirmed || inFlight.current) return;
 
     inFlight.current = true;
 
@@ -429,13 +419,7 @@ export default function WorkflowForm({
             scope. The agent may read permitted data and send
             relevant content to the configured LLM. All external writes require separate approval.
           </p>
-          {requiresNewApprovalUI && (
-        <p className="notice" role="status">
-          New write proposals are available for permission review.
-          Execution will be enabled after their approval views
-          are connected.
-        </p>
-        )}
+          
 
 <p className="metadata">
   Request ID: {review.body.request_id}
@@ -470,7 +454,7 @@ export default function WorkflowForm({
             <button
               type="submit"
               className="primary"
-              disabled={!confirmed || busy || requiresNewApprovalUI}
+              disabled={!confirmed || busy}
             >
               {busy
                 ? "Starting workflow…"
