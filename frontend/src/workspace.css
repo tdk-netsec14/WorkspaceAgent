@@ -405,3 +405,163 @@ button:disabled {
     gap: 6px;
   }
 }
+
+/* Prompt-first workspace */
+
+.agent-intro {
+  margin-bottom: 24px;
+}
+
+.agent-intro h2 {
+  margin-bottom: 6px;
+}
+
+.agent-intro p {
+  margin: 0;
+  font-size: 14px;
+}
+
+.agent-request textarea {
+  min-height: 140px;
+  line-height: 1.6;
+  font-size: 16px;
+}
+
+.request-suggestions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 8px 0 24px;
+}
+
+.request-suggestions button {
+  padding: 7px 12px;
+  font-size: 12px;
+  border-radius: 20px;
+}
+
+.agent-capabilities {
+  padding: 16px;
+}
+
+.capability-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.capability-option {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 14px 10px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  cursor: pointer;
+  background: #fff;
+}
+
+.capability-option[data-selected="true"] {
+  background: #e7f3f0;
+  border-color: var(--accent);
+}
+
+.capability-option input {
+  width: 17px;
+  height: 17px;
+  margin: 2px 0 0;
+  flex: 0 0 auto;
+  accent-color: var(--accent);
+}
+
+.capability-option strong {
+  display: block;
+  font-size: 14px;
+}
+
+.capability-option small {
+  display: block;
+  margin-top: 5px;
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--muted);
+}
+
+.composer-footer {
+  display: flex;
+  gap: 12px;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.composer-footer p {
+  margin: 0;
+}
+
+/* Conversational execution result */
+
+.agent-run {
+  max-width: 860px;
+  margin: 0 0 16px;
+  padding: clamp(16px, 3vw, 28px);
+}
+
+.agent-run h2 {
+  margin: 0;
+  font-size: 20px;
+}
+
+.agent-run h3 {
+  margin: 0;
+  font-size: 17px;
+}
+
+.agent-run h4 {
+  margin: 18px 0 8px;
+  font-size: 14px;
+}
+
+.user-message {
+  width: fit-content;
+  max-width: 90%;
+  margin: 20px 0 20px auto;
+  padding: 12px 16px;
+  background: #e7f3f0;
+  border: 1px solid #c6e3dc;
+  border-radius: 14px 14px 4px 14px;
+}
+
+.user-message p {
+  margin: 0;
+  color: #172b36;
+}
+
+.agent-message {
+  background: #f8fafb;
+  border: 1px solid var(--line);
+  border-radius: 4px 14px 14px 14px;
+  padding: 18px;
+}
+
+.approval-reminder {
+  border-left: 3px solid #d97706;
+  background: #fffbeb;
+  padding: 10px 12px;
+  color: #92400e;
+  font-size: 14px;
+}
+
+@media (max-width: 600px) {
+  .capability-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .user-message {
+    max-width: 100%;
+  }
+
+  .agent-message {
+    padding: 14px;
+  }
+}
