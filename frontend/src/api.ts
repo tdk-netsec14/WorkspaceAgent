@@ -1,6 +1,6 @@
 import type {
   ActionManifest, ActionView, Analysis, AuditEvent, ExecutionStep,
-  Slot, WorkflowDetail, WorkflowRequest, WorkflowResult, WorkflowSummary,
+  Slot, WorkflowDetail, WorkflowRequest, WorkflowResult, WorkflowSummary, ApprovalInboxItem,
 } from "./types";
 
 export interface Account {
@@ -155,6 +155,16 @@ function isAudit(v: unknown): v is AuditEvent {
     (v.latency_ms === null || count(v.latency_ms)) &&
     dateTime(v.created_at) && object(v.details) &&
     (v.details.status === undefined || text(v.details.status));
+}
+
+function isApprovalInboxItem(
+  v: unknown,
+): v is ApprovalInboxItem {
+  return object(v) &&
+    isAction(v.action) &&
+    isSummary(v.workflow) &&
+    v.action.status === "PENDING" &&
+    v.action.workflow_id === v.workflow.id;
 }
 
 function isDetail(v: unknown): v is WorkflowDetail {
@@ -355,6 +365,23 @@ export async function listWorkflows(
   return data as WorkflowSummary[];
 }
 
+export async function listPendingActions(
+  limit = 10,
+  offset = 0,
+  signal?: AbortSignal,
+): Promise<ApprovalInboxItem[]> {
+  const data = await request(
+    `/api/actions/pending?limit=${limit}&offset=${offset}`,
+    { signal },
+  );
+
+  if (!Array.isArray(data) || !data.every(isApprovalInboxItem)) {
+    throw new ApiError(0, "INVALID_RESPONSE");
+  }
+
+  return data;
+}
+
 export async function getWorkflow(
   id: string,
   signal?: AbortSignal,
@@ -449,3 +476,4 @@ export async function recoverActions(): Promise<number> {
 
   return data.recovered;
 }
+

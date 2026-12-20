@@ -25,7 +25,7 @@ from app.models import (
 )
 from app.schemas import (
     ActionView, ApprovalRequest, AuditView, ManualReconciliationRequest,
-    WorkflowDetail, WorkflowRequest, WorkflowSummary,
+    WorkflowDetail, WorkflowRequest, WorkflowSummary, ApprovalInboxItem,
 )
 from app.security import approvals
 from app.security.audit import record_event
@@ -340,7 +340,35 @@ def _action_result(operation, auth, action_id, body) -> ActionView:
     except approvals.ApprovalError as exc:
         raise _error(exc.status_code, exc.code) from None
 
+@router.get("/actions/pending", response_model=list[ApprovalInboxItem])
+def list_pending_actions(
+    auth: AuthContext = Depends(require_session),
+    limit: int = Query(10, ge=1, le=50),
+    offset: int = Query(0, ge=0, le=10_000),
+):
+    with SessionLocal() as db:
+        rows = db.execute(
+            select(Action, Workflow)
+            .join(Workflow, Action.workflow_id == Workflow.id)
+            .where(
+                Action.owner_id == auth.user_id,
+                Workflow.owner_id == auth.user_id,
+                Action.status == "PENDING",
+                Action.expires_at > utc_now(),
+            )
+            .order_by(Action.expires_at, Action.id)
+            .offset(offset)
+            .limit(limit)
+        ).all()
 
+        return [
+            ApprovalInboxItem(
+                action=ActionView.model_validate(action),
+                workflow=WorkflowSummary.model_validate(workflow),
+            )
+            for action, workflow in rows
+        ]
+    
 @router.post("/actions/{action_id}/approve", response_model=ActionView)
 def approve_action(
     action_id: UUID,

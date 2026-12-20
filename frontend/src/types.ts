@@ -143,3 +143,8 @@ export interface WorkflowDetail extends WorkflowSummary {
   audit_events: AuditEvent[];
   audit_events_truncated: boolean;
 }
+
+export interface ApprovalInboxItem {
+  action: ActionView;
+  workflow: WorkflowSummary;
+}

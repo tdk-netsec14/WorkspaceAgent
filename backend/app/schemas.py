@@ -313,3 +313,7 @@ class WorkflowDetail(WorkflowSummary):
     actions: list[ActionView]
     audit_events: list[AuditView]
     audit_events_truncated: bool
+
+class ApprovalInboxItem(BaseModel):
+    action: ActionView
+    workflow: WorkflowSummary
