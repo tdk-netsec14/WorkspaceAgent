@@ -427,6 +427,7 @@ const historyDetail =
       workflow={workspaceDetail?.data ?? null}
       error={workspaceDetail?.error}
       busy={operationBusy}
+      runOperation={runOperation}
       onRefresh={refresh}
       onOpenHistory={() => {
         setSelection(workspaceRun.id);
