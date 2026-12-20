@@ -50,24 +50,212 @@ function TraceStatus({ status }: { status: string }) {
   );
 }
 
+const toolLabels = new Map<string, string>([
+  ["read_sheet", "Read spreadsheet"],
+  ["analyse_tasks", "Analyse tasks"],
+  ["check_availability", "Check calendar availability"],
+  ["propose_draft", "Propose Gmail draft"],
+  ["propose_event", "Propose calendar event"],
+  ["unknown", "Unrecognized tool"],
+]);
+
+const outcomeText: Record<ExecutionStep["status"], string> = {
+  OK: "The tool returned a successful result.",
+  PENDING:
+    "A proposal was recorded. This tool did not perform the external write.",
+  BLOCKED:
+    "The proposed tool call was blocked by backend policy or validation.",
+  FAILED:
+    "The tool did not return a successful result.",
+};
+
+function toolLabel(name: string | null) {
+  return toolLabels.get(name ?? "") ?? "Tool request";
+}
+
 function StepRow({ step }: { step: ExecutionStep }) {
   return (
-    <li className="trace-step">
+    <li
+      className="trace-step tool-step"
+      data-status={step.status}
+    >
+      <details>
+        <summary className="tool-summary">
+          <span className="tool-name">
+            <strong>{toolLabel(step.tool)}</strong>
+            <code>{step.tool}</code>
+          </span>
+
+          <span className="tool-outcome">
+            <span className="metadata">
+              {step.latency_ms.toLocaleString()} ms
+            </span>
+
+            <TraceStatus status={step.status} />
+          </span>
+        </summary>
+
+        <div className="tool-step-body">
+          <p>{outcomeText[step.status]}</p>
+
+          <dl className="audit-facts">
+            <dt>Tool latency</dt>
+            <dd>{step.latency_ms.toLocaleString()} ms</dd>
+
+            {step.reason_code && (
+              <>
+                <dt>Reason code</dt>
+                <dd className="trace-reason">
+                  {step.reason_code}
+                </dd>
+              </>
+            )}
+          </dl>
+        </div>
+      </details>
+    </li>
+  );
+}
+
+function RequestedStep({
+  event,
+  running,
+}: {
+  event: AuditEvent;
+  running: boolean;
+}) {
+  return (
+    <li
+      className="trace-step tool-step requested-step"
+      data-status={running ? "RUNNING" : "UNRECORDED"}
+    >
       <div className="trace-heading">
-        <code>{step.tool}</code>
-        <TraceStatus status={step.status} />
+        <span className="tool-name">
+          <strong>{toolLabel(event.tool_name)}</strong>
+          <code>{event.tool_name ?? "Not recorded"}</code>
+        </span>
+
+        <span
+          className={`trace-status ${
+            running ? "trace-live" : "trace-neutral"
+          }`}
+        >
+          {running ? "AWAITING RESULT" : "NO RESULT"}
+        </span>
       </div>
 
-      <p className="metadata">
-        Recorded tool latency: {step.latency_ms.toLocaleString()} ms
+      <p className="metadata" role="status">
+        {running
+          ? "Tool request recorded. Waiting for the next saved outcome…"
+          : "The workflow ended without a matching result in the returned audit events."}
       </p>
-
-      {step.reason_code && (
-        <p className="trace-reason">
-          Reason: <code>{step.reason_code}</code>
-        </p>
-      )}
     </li>
+  );
+}
+
+function slotTime(value: string, timezone: string): string {
+  const date = new Date(value);
+
+  try {
+    return date.toLocaleString(undefined, {
+      dateStyle: "medium",
+      timeStyle: "short",
+      timeZone: timezone,
+    }) + ` (${timezone})`;
+  } catch {
+    return date.toLocaleString(undefined, {
+      dateStyle: "medium",
+      timeStyle: "short",
+      timeZone: "UTC",
+    }) + " (UTC)";
+  }
+}
+
+function SavedResults({
+  workflow,
+}: {
+  workflow: WorkflowDetail;
+}) {
+  const analysis = workflow.result?.analysis;
+  const availability = workflow.result?.availability;
+
+  if (!analysis && !availability) {
+    return null;
+  }
+
+  return (
+    <div className="detail-section saved-results">
+      <h4>Saved tool results</h4>
+
+      {analysis && (
+        <div className="metrics" aria-label="Task statistics">
+          <div>
+            <span>Total tasks</span>
+            <strong>{analysis.total}</strong>
+          </div>
+
+          <div>
+            <span>Completed</span>
+            <strong>{analysis.completed}</strong>
+          </div>
+
+          <div>
+            <span>Overdue</span>
+            <strong>{analysis.overdue}</strong>
+          </div>
+
+          <div>
+            <span>Completion</span>
+            <strong>{analysis.completion_percent}%</strong>
+          </div>
+        </div>
+      )}
+
+      {availability && (
+        <div className="saved-availability">
+          <h5>Calendar availability</h5>
+
+          {availability.slot ? (
+            <dl className="audit-facts">
+              <dt>Available from</dt>
+              <dd>
+                {slotTime(
+                  availability.slot.start,
+                  workflow.manifest.timezone
+                )}
+
+                <span className="metadata action-local-time">
+                  {availability.slot.start}
+                </span>
+              </dd>
+
+              <dt>Available until</dt>
+              <dd>
+                {slotTime(
+                  availability.slot.end,
+                  workflow.manifest.timezone
+                )}
+
+                <span className="metadata action-local-time">
+                  {availability.slot.end}
+                </span>
+              </dd>
+            </dl>
+          ) : (
+            <p>No matching slot was recorded.</p>
+          )}
+
+          <p className="metadata">
+            Saved availability is not a reservation.
+          </p>
+        </div>
+      )}
+
+      <p className="fine">
+        These are the latest saved results, not separate
+        results for every repeated tool call.
+      </p>
+    </div>
   );
 }
 
@@ -132,127 +320,156 @@ function AuditRow({ event }: { event: AuditEvent }) {
 
 export default function ExecutionTimeline({
   workflow,
+  showAudit = true,
 }: {
   workflow: WorkflowDetail;
+  showAudit?: boolean;
 }) {
-  const [filter, setFilter] = useState<AuditFilter>("all");
+  const [filter, setFilter] =
+    useState<AuditFilter>("all");
 
   const steps = workflow.result?.steps ?? [];
 
   const events = [...workflow.audit_events].sort(
-    (a, b) => a.id - b.id,
+    (a, b) => a.id - b.id
   );
 
-    const latestToolEvent = events.filter(event =>
+  const latestToolEvent = events.filter(event =>
     event.event === "TOOL_REQUESTED" ||
-    event.event === "TOOL_RESULT",
+    event.event === "TOOL_RESULT"
   ).at(-1);
 
-  const activeTool =
-    workflow.status === "RUNNING" &&
+  const outstanding =
     latestToolEvent?.event === "TOOL_REQUESTED"
-      ? latestToolEvent.tool_name
+      ? latestToolEvent
       : null;
 
-  const visible =
-    filter === "all"
-      ? events
-      : events.filter(event => eventCategory(event) === filter);
+  const running = workflow.status === "RUNNING";
+
+  const visible = filter === "all"
+    ? events
+    : events.filter(event =>
+        eventCategory(event) === filter
+      );
 
   return (
     <section
       className="detail-section execution-timeline"
-      aria-label="Execution and audit history"
+      aria-label={
+        showAudit
+          ? "Execution and audit history"
+          : "Tool activity"
+      }
     >
-      <h4>Execution trace</h4>
+      <h4>Tool activity</h4>
 
       <p className="metadata">
-        Model requests attempted:{" "}
+        Recorded model requests attempted:{" "}
         {workflow.result?.model_calls ?? "Not recorded"}
         {" · "}Recorded tool results: {steps.length}
       </p>
 
-            {workflow.status === "RUNNING" && (
-        <p className="notice" role="status">
-          {activeTool
-            ? `Tool requested: ${activeTool}. Awaiting result…`
-            : "Workflow running. Waiting for the next recorded step…"}
+      {running && !outstanding && (
+        <p className="metadata" role="status">
+          Workflow running. Waiting for the next
+          recorded step…
         </p>
       )}
 
-      {steps.length === 0 ? (
+      {steps.length === 0 && !outstanding ? (
         <p>No saved tool results are available.</p>
       ) : (
-        <>
-          <ol className="trace-steps">
-            {steps.map((step, index) => (
-              <StepRow key={index} step={step} />
-            ))}
-          </ol>
+        <ol
+          className="trace-steps"
+          aria-label="Recorded tool activity"
+        >
+          {steps.map((step, index) => (
+            <StepRow key={index} step={step} />
+          ))}
 
-          <p className="fine">
-            These are historical tool outcomes. A PENDING proposal
-            does not mean an external action was executed.
-          </p>
-        </>
+          {outstanding && (
+            <RequestedStep
+              key={`request-${outstanding.id}`}
+              event={outstanding}
+              running={running}
+            />
+          )}
+        </ol>
       )}
 
-      <div className="detail-section">
-        <h4>Audit history</h4>
+      {steps.length > 0 && (
+        <p className="fine">
+          Historical tool outcomes are not current action
+          statuses. A PENDING proposal does not mean an
+          external write was executed.
+        </p>
+      )}
 
-        <div className="audit-toolbar">
-          <label className="audit-filter">
-            Event filter
+      <SavedResults workflow={workflow} />
 
-            <select
-              value={filter}
-              onChange={event =>
-                setFilter(event.target.value as AuditFilter)
-              }
-            >
-              <option value="all">All events</option>
-              <option value="workflow">Workflow events</option>
-              <option value="tool">Tool events</option>
-              <option value="action">Action events</option>
-              <option value="other">Other events</option>
-            </select>
-          </label>
+      {showAudit && (
+        <div className="detail-section">
+          <h4>Audit history</h4>
+
+          <div className="audit-toolbar">
+            <label className="audit-filter">
+              Event filter
+
+              <select
+                value={filter}
+                onChange={event =>
+                  setFilter(event.target.value as AuditFilter)
+                }
+              >
+                <option value="all">All events</option>
+                <option value="workflow">
+                  Workflow events
+                </option>
+                <option value="tool">Tool events</option>
+                <option value="action">Action events</option>
+                <option value="other">Other events</option>
+              </select>
+            </label>
+
+            <p className="metadata">
+              Showing {visible.length} of {events.length} returned events
+            </p>
+          </div>
+
+          {workflow.audit_events_truncated && (
+            <p className="notice" role="status">
+              The API returned only the latest {events.length} audit
+              events. Earlier records are omitted from this response.
+            </p>
+          )}
 
           <p className="metadata">
-            Showing {visible.length} of {events.length} returned events
+            Ordered by audit ID. Times are shown in
+            browser-local time and original server format.
           </p>
+
+          {visible.length === 0 ? (
+            <p>
+              {events.length === 0
+                ? "No audit events were returned."
+                : "No events match this filter."}
+            </p>
+          ) : (
+            <ol
+              className="audit-events"
+              aria-label="Recorded audit events"
+              tabIndex={0}
+            >
+              {visible.map(event => (
+                <AuditRow
+                  key={event.id}
+                  event={event}
+                />
+              ))}
+            </ol>
+          )}
         </div>
-
-        {workflow.audit_events_truncated && (
-          <p className="notice" role="status">
-            The API returned only the latest {events.length} audit
-            events. Earlier records are omitted from this response.
-          </p>
-        )}
-
-        <p className="metadata">
-          Ordered by audit ID. Times are shown in browser-local time
-          and original server format.
-        </p>
-
-        {visible.length === 0 ? (
-          <p>
-            {events.length === 0
-              ? "No audit events were returned."
-              : "No events match this filter."}
-          </p>
-        ) : (
-          <ol
-            className="audit-events"
-            aria-label="Recorded audit events"
-            tabIndex={0}
-          >
-            {visible.map(event => (
-              <AuditRow key={event.id} event={event} />
-            ))}
-          </ol>
-        )}
-      </div>
+      )}
     </section>
   );
 }

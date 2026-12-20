@@ -46,7 +46,6 @@ function WorkflowDetailPanel({
   busy: boolean;
   runOperation: RunOperation;
 }) {
-  const analysis = workflow.result?.analysis;
 
   return (
     <article className="workflow-details">
@@ -71,30 +70,6 @@ function WorkflowDetailPanel({
             Stop reason: {workflow.result.stop_reason}
           </p>
         )}
-
-      {analysis && (
-        <div className="metrics" aria-label="Task statistics">
-          <div>
-            <span>Total tasks</span>
-            <strong>{analysis.total}</strong>
-          </div>
-
-          <div>
-            <span>Completed</span>
-            <strong>{analysis.completed}</strong>
-          </div>
-
-          <div>
-            <span>Overdue</span>
-            <strong>{analysis.overdue}</strong>
-          </div>
-
-          <div>
-            <span>Completion</span>
-            <strong>{analysis.completion_percent}%</strong>
-          </div>
-        </div>
-      )}
 
       <div className="detail-section">
         <h4>Confirmed permissions</h4>
@@ -594,3 +569,4 @@ const historyDetail =
     </>
   );
 }
+

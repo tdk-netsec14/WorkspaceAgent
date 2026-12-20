@@ -1,5 +1,6 @@
 import { StatusBadge } from "./ActionReview";
 import type { WorkflowDetail } from "../types";
+import ExecutionTimeline from "./ExecutionTimeline";
 
 interface Props {
   request: string;
@@ -66,17 +67,11 @@ export default function AgentRun({
           </p>
         ) : (
           <>
-            {running && (
-              <p role="status">
-                Agent is working. Saved results update
-                automatically.
-              </p>
-            )}
-
-            <p className="metadata">
-              Recorded tool steps:{" "}
-              {workflow.result?.steps?.length ?? 0}
-            </p>
+            <ExecutionTimeline
+  key={workflow.id}
+  workflow={workflow}
+  showAudit={false}
+/>
 
             {workflow.result?.stop_reason &&
               workflow.result.stop_reason !== "COMPLETED" && (
@@ -99,6 +94,26 @@ export default function AgentRun({
                 in History.
               </p>
             )}
+
+            {workflow.actions.length > 0 && (
+  <div className="detail-section">
+    <h4>Current action statuses</h4>
+
+    <ul className="action-status-list">
+      {workflow.actions.map(action => (
+        <li key={action.id}>
+          <span>
+            {action.kind === "GMAIL_DRAFT"
+              ? "Gmail draft"
+              : "Calendar event"}
+          </span>
+
+          <StatusBadge status={action.status} />
+        </li>
+      ))}
+    </ul>
+  </div>
+)}
 
             {pending > 0 && (
               <p className="approval-reminder">
