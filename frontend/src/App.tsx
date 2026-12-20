@@ -1,3 +1,4 @@
+import IntegrationHub from "./components/IntegrationHub";
 import WorkspaceShell, {
   type WorkspacePage,
 } from "./components/WorkspaceShell";
@@ -261,10 +262,16 @@ export default function App() {
           </p>
         )}
 
-        <div hidden={page !== "integrations"}>
-          {accountPanel}
-          {serviceStatus}
-        </div>
+       <div
+  className="integration-hub"
+  hidden={page !== "integrations"}
+>
+  {accountPanel}
+
+  <IntegrationHub account={user} />
+
+  {serviceStatus}
+</div>
 
         {!busy && (
           <WorkflowDashboard
