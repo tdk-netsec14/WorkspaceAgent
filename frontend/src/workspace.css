@@ -1,0 +1,407 @@
+/* Shared light theme */
+
+:root {
+  color-scheme: light;
+  background: #f4f6f8;
+  color: #172b36;
+  --accent: #0d766e;
+  --muted: #526475;
+  --line: #dbe3e8;
+}
+
+body {
+  min-width: 0;
+}
+
+section, aside {
+  background: #fff;
+  border-radius: 12px;
+}
+
+section {
+  box-shadow: 0 2px 8px #172b3606;
+}
+
+h1, h2, h3, h4 {
+  color: inherit;
+}
+
+.email, .detail-request {
+  color: #172b36;
+}
+
+.notice, .trace-reason {
+  color: #92400e;
+}
+
+button {
+  color: #233744;
+  background: #fff;
+  border-color: #cad5dd;
+}
+
+button:hover {
+  background: #eef3f5;
+}
+
+button:disabled {
+  cursor: not-allowed;
+}
+
+.primary {
+  background: var(--accent);
+  color: #fff;
+}
+
+.primary:hover {
+  background: #095c55;
+}
+
+:focus-visible {
+  outline: 2px solid #0d766e;
+  outline-offset: 3px;
+}
+
+.online, .trace-success {
+  color: #166534;
+}
+
+.offline, .trace-danger {
+  color: #b91c1c;
+}
+
+.checking, .trace-warning {
+  color: #92400e;
+}
+
+.trace-neutral {
+  color: #526475;
+}
+
+/* Application shell */
+
+.app-shell {
+  display: grid;
+  grid-template-columns: 244px minmax(0, 1fr);
+  min-height: 100vh;
+}
+
+.app-sidebar {
+  position: sticky;
+  top: 0;
+  height: 100vh;
+  display: flex;
+  flex-direction: column;
+  gap: 32px;
+  padding: 28px 18px 20px;
+  background: #18242c;
+  color: #ecf3f4;
+}
+
+.workspace-brand {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  font-size: 17px;
+  font-weight: 700;
+  letter-spacing: -0.5px;
+  padding: 0 6px;
+}
+
+.workspace-brand svg {
+  flex: 0 0 auto;
+  stroke: #5eead4;
+}
+
+.workspace-nav {
+  display: grid;
+  gap: 6px;
+}
+
+.workspace-nav button {
+  border: 1px solid transparent;
+  text-align: left;
+  background: transparent;
+  color: #c6d2d9;
+  padding: 11px 14px;
+  font-size: 14px;
+  font-weight: 500;
+}
+
+.workspace-nav button:hover {
+  background: #263841;
+  color: #fff;
+}
+
+.workspace-nav button[aria-current="page"] {
+  background: #24413e;
+  border-color: #36524e;
+  color: #a7f3dc;
+  font-weight: 650;
+}
+
+.app-sidebar :focus-visible {
+  outline-color: #99f6e4;
+}
+
+.sidebar-connection {
+  margin-top: auto;
+  border-top: 1px solid #354750;
+  padding: 18px 8px 0;
+  display: flex;
+  gap: 9px;
+  align-items: center;
+  font-size: 12px;
+  color: #c6d2d9;
+}
+
+.connection-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #5eead4;
+  flex-shrink: 0;
+}
+
+.app-main {
+  width: 100%;
+  min-width: 0;
+  margin: 0;
+}
+
+.app-topbar {
+  justify-content: space-between;
+  gap: 16px;
+  padding: 17px clamp(18px, 3vw, 36px);
+  min-height: 72px;
+  border-bottom: 1px solid var(--line);
+  background: #fff;
+  letter-spacing: normal;
+}
+
+.app-topbar h1 {
+  margin: 0;
+  font-size: 23px;
+  letter-spacing: -0.6px;
+}
+
+.topbar-account {
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--muted);
+}
+
+.account-avatar {
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  flex-shrink: 0;
+  border-radius: 50%;
+  background: #e0eeec;
+  color: #0b625b;
+  font-weight: 700;
+}
+
+.account-address {
+  max-width: 240px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.app-content {
+  max-width: 1440px;
+  margin: 0 auto;
+  padding: clamp(16px, 3vw, 36px);
+}
+
+[hidden] {
+  display: none !important;
+}
+
+.app-content .workflow-form,
+.app-content .connected-account,
+.app-content .dashboard {
+  margin: 0 0 16px;
+}
+
+.app-content .workflow-form {
+  max-width: 860px;
+}
+
+.app-content .connected-account {
+  max-width: 860px;
+  padding: 24px;
+}
+
+.connected-account h2 {
+  margin: 8px 0 12px;
+  font-size: 24px;
+}
+
+.app-content aside {
+  max-width: 860px;
+}
+
+.approvals-page .approval-inbox {
+  border-top: 0;
+  padding-top: 0;
+  margin-top: 0;
+}
+
+/* Existing workflow components */
+
+.workflow-row,
+.metrics > div,
+.action-list li,
+.action-review,
+.trace-step,
+.audit-record {
+  background: #f8fafb;
+}
+
+.workflow-row[aria-pressed="true"] {
+  background: #e7f3f0;
+  border-color: var(--accent);
+}
+
+.workflow-row:hover {
+  background: #eff3f5;
+}
+
+.form-field input,
+.form-field textarea,
+.audit-filter select {
+  background: #fff;
+  color: #172b36;
+}
+
+.form-field input::placeholder,
+.form-field textarea::placeholder {
+  color: #64748b;
+}
+
+.permissions li {
+  color: #0b625b;
+  background: #e6f2ef;
+}
+
+.payload-body {
+  background: #fff;
+}
+
+.reject-button {
+  color: #b91c1c;
+  border-color: #e5b2b2;
+}
+
+.status-completed,
+.status-succeeded {
+  color: #166534;
+  background: #dcfce7;
+}
+
+.status-running,
+.status-executing {
+  color: #075985;
+  background: #e0f2fe;
+}
+
+.status-pending,
+.status-partial,
+.status-unknown {
+  color: #92400e;
+  background: #fef3c7;
+}
+
+.status-failed,
+.status-expired,
+.status-stale {
+  color: #991b1b;
+  background: #fee2e2;
+}
+
+.status-rejected,
+.status-interrupted {
+  color: #475569;
+  background: #e2e8f0;
+}
+
+.execution-timeline {
+  background: transparent;
+  box-shadow: none;
+}
+
+/* Responsive layout */
+
+@media (max-width: 1050px) {
+  .app-content .dashboard-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .app-content .workflow-history {
+    border-right: 0;
+    padding-right: 0;
+    border-bottom: 1px solid var(--line);
+    padding-bottom: 20px;
+  }
+}
+
+@media (max-width: 760px) {
+  .app-shell {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .app-sidebar {
+    position: static;
+    height: auto;
+    gap: 16px;
+    padding: 16px;
+  }
+
+  .workspace-nav {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+  }
+
+  .workspace-nav button {
+    padding: 9px 10px;
+  }
+
+  .sidebar-connection {
+    display: none;
+  }
+
+  .app-topbar {
+    min-height: 64px;
+    padding: 14px 16px;
+  }
+
+  .account-address {
+    max-width: 140px;
+  }
+
+  .app-content {
+    padding: 16px;
+  }
+}
+
+@media (max-width: 400px) {
+  .account-address {
+    max-width: 104px;
+  }
+
+  .app-topbar h1 {
+    font-size: 20px;
+  }
+
+  .topbar-account {
+    gap: 6px;
+  }
+}

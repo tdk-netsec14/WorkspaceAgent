@@ -222,11 +222,9 @@ export default function WorkflowForm({
 
       onCreated(result);
 
-      setNotice(
-    result.status === "RUNNING"
-    ? "Workflow accepted. Follow live progress in the dashboard."
-    : `Workflow saved with status ${result.status}. Review its recorded actions below.`,
-    );
+      setNotice(result.status === "RUNNING"
+  ? "Workflow accepted. Follow live progress in History."
+  : `Workflow saved with status ${result.status}. Review its recorded actions in History.`);
 
       setFields(initialFields);
       setReview(null);
