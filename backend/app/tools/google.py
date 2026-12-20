@@ -44,6 +44,38 @@ GOOGLE_SCOPES = (
     "https://www.googleapis.com/auth/calendar.freebusy",
 )
 
+SHEET_READ_SCOPE = (
+    "https://www.googleapis.com/auth/spreadsheets.readonly"
+)
+
+SHEET_WRITE_SCOPE = (
+    "https://www.googleapis.com/auth/spreadsheets"
+)
+
+
+def has_google_scopes(
+    granted: object,
+    *,
+    require_sheet_write: bool = False,
+) -> bool:
+    if not isinstance(granted, (list, tuple, set, frozenset)):
+        return False
+
+    if not all(isinstance(scope, str) for scope in granted):
+        return False
+
+    scopes = set(granted)
+    required = set(GOOGLE_SCOPES) - {SHEET_READ_SCOPE}
+
+    if not required.issubset(scopes):
+        return False
+
+    if require_sheet_write:
+        return SHEET_WRITE_SCOPE in scopes
+
+    return bool(
+        {SHEET_READ_SCOPE, SHEET_WRITE_SCOPE}.intersection(scopes)
+    )
 
 class OAuthError(Exception):
     pass
@@ -55,7 +87,7 @@ class GoogleGrant:
     email: str
     scopes: tuple[str, ...]
     encrypted_tokens: str = field(repr=False)
-    
+
 def generate_token() -> str:
     return secrets.token_urlsafe(32)
 
@@ -158,6 +190,7 @@ def build_authorization_url(
     state: str,
     nonce: str,
     code_verifier: str,
+    sheet_write: bool = False,
 ) -> str:
     check_google_settings(settings)
 
@@ -165,7 +198,11 @@ def build_authorization_url(
         "client_id": settings.google_client_id,
         "redirect_uri": settings.google_redirect_uri,
         "response_type": "code",
-        "scope": " ".join(GOOGLE_SCOPES),
+        "scope": " ".join(
+    (*GOOGLE_SCOPES, SHEET_WRITE_SCOPE)
+    if sheet_write
+    else GOOGLE_SCOPES
+),
         "access_type": "offline",
         "prompt": "consent select_account",
         "include_granted_scopes": "false",
@@ -237,7 +274,7 @@ def exchange_google_code(
 
     granted_scopes = normalize_scopes(tokens["scope"])
 
-    if not set(GOOGLE_SCOPES).issubset(granted_scopes):
+    if not has_google_scopes(granted_scopes):
         raise OAuthError("REQUIRED_SCOPES_MISSING")
 
     try:
@@ -377,7 +414,7 @@ def refresh_google_tokens(
 
         scopes = normalize_scopes(data["scope"])
 
-    if not set(GOOGLE_SCOPES).issubset(scopes):
+    if not has_google_scopes(scopes):
         raise GoogleAPIError("RECONNECT_REQUIRED")
 
     expiry = datetime.now(timezone.utc) + timedelta(
@@ -390,11 +427,13 @@ def refresh_google_tokens(
         "expires_at": expiry.isoformat(),
     }, scopes
 
+
 def get_google_access_token(
     owner_id: UUID,
     generation: UUID,
+    *,
+    require_sheet_write: bool = False,
 ) -> str:
-
     settings = get_settings()
 
     try:
@@ -414,25 +453,27 @@ def get_google_access_token(
             if integration is None or not integration.encrypted_tokens:
                 raise GoogleAPIError("RECONNECT_REQUIRED")
 
+            if not has_google_scopes(integration.granted_scopes):
+                raise GoogleAPIError("RECONNECT_REQUIRED")
+
             scopes = set(integration.granted_scopes)
 
-            if not set(GOOGLE_SCOPES).issubset(scopes):
-                raise GoogleAPIError("RECONNECT_REQUIRED")
+            if not has_google_scopes(
+                scopes,
+                require_sheet_write=require_sheet_write,
+            ):
+                raise GoogleAPIError("MISSING_GOOGLE_SCOPES")
 
             tokens = decrypt_tokens(
                 integration.encrypted_tokens,
                 settings,
             )
 
-            expiry = datetime.fromisoformat(
-                tokens["expires_at"]
-            )
+            expiry = datetime.fromisoformat(tokens["expires_at"])
 
             if expiry <= datetime.now(timezone.utc) + timedelta(seconds=60):
                 try:
-                    tokens, scopes = refresh_google_tokens(
-                        tokens, scopes, settings
-                    )
+                    tokens, scopes = refresh_google_tokens(tokens, scopes, settings)
 
                 except GoogleAPIError as exc:
                     if str(exc) == "RECONNECT_REQUIRED":
@@ -445,25 +486,30 @@ def get_google_access_token(
 
                     raise
 
-                integration.encrypted_tokens = encrypt_tokens(
-                    tokens, settings
-                )
+                integration.encrypted_tokens = encrypt_tokens(tokens, settings)
 
                 integration.granted_scopes = sorted(scopes)
 
                 db.commit()
 
+            if not has_google_scopes(
+                scopes,
+                require_sheet_write=require_sheet_write,
+            ):
+                raise GoogleAPIError("MISSING_GOOGLE_SCOPES")
+
             return tokens["access_token"]
 
     except (SQLAlchemyError, OAuthError):
-        raise GoogleAPIError(
-            "CREDENTIAL_STORE_UNAVAILABLE"
-        ) from None
+        raise GoogleAPIError("CREDENTIAL_STORE_UNAVAILABLE") from None
+
 
 def build_google_service(
     name: str,
     owner_id: UUID,
     generation: UUID,
+    *,
+    require_sheet_write: bool = False,
 ):
     versions = {
         "sheets": "v4",
@@ -474,9 +520,17 @@ def build_google_service(
     if name not in versions:
         raise GoogleAPIError("GOOGLE_SERVICE_NOT_ALLOWED")
 
-    token = get_google_access_token(
-        owner_id, generation
+    if require_sheet_write:
+        if name != "sheets":
+            raise GoogleAPIError("GOOGLE_SERVICE_NOT_ALLOWED")
+
+        token = get_google_access_token(
+        owner_id,
+        generation,
+        require_sheet_write=True,
     )
+    else:
+        token = get_google_access_token(owner_id, generation)
 
     transport = httplib2.Http(timeout=10)
     transport.follow_redirects = False
@@ -553,4 +607,3 @@ def post_google_json(
         raise GoogleAPIError(failure)
 
     return data
-

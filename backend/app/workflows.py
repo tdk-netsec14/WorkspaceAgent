@@ -30,7 +30,8 @@ from app.schemas import (
 from app.security import approvals
 from app.security.audit import record_event
 from app.security.manifest import build_manifest
-from app.tools.google import GOOGLE_SCOPES
+from app.tools.google import has_google_scopes
+from app.agent.registry import REGISTRY
 
 
 WORKFLOW_STALE_AFTER = timedelta(minutes=5)
@@ -125,8 +126,18 @@ def _create(auth: AuthContext, body: WorkflowRequest) -> tuple[UUID, bool]:
 
         if existing is not None:
             # Compare the original scope even when its calendar window has elapsed.
+            starts = [
+                value
+                for value in (
+                body.window_start,
+                body.calendar_list_start,
+                )
+                if value is not None
+]
+
             snapshot = build_manifest(
-                body, now=body.window_start,
+                body,
+                now=min(starts, default=None),
             ).model_dump(mode="json")
 
             if existing.request != body.request or existing.manifest != snapshot:
@@ -151,12 +162,17 @@ def _create(auth: AuthContext, body: WorkflowRequest) -> tuple[UUID, bool]:
 
         scopes = integration.granted_scopes
 
-        if (
-            not isinstance(scopes, list)
-            or not all(isinstance(scope, str) for scope in scopes)
-            or not set(GOOGLE_SCOPES).issubset(scopes)
-        ):
+        if not has_google_scopes(
+        scopes,
+            require_sheet_write=manifest.requires_sheet_write,
+            ):
             raise _error(409, "MISSING_GOOGLE_SCOPES")
+
+        if any(
+            name not in REGISTRY
+            for name in manifest.allowed_tools
+        ):
+            raise _error(409, "CAPABILITY_NOT_READY")
 
         if db.scalar(select(Workflow.id).where(
             Workflow.owner_id == auth.user_id,

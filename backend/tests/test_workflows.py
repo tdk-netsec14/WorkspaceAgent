@@ -26,6 +26,37 @@ from app.tools import calendar, gmail, google, sheets
 ORIGIN = "http://localhost:5173"
 
 
+def test_upgrade_workflow_requires_sheet_write_scope(case):
+    case.body["allow_add_task"] = True
+
+    response = post(case)
+
+    assert response.status_code == 409
+    assert response.json() == {
+        "detail": "MISSING_GOOGLE_SCOPES",
+    }
+
+    case.model.assert_not_called()
+    case.read.assert_not_called()
+
+
+def test_upgrade_replay_cannot_add_write_permission(case):
+    original = create(case)
+
+    case.body["allow_update_task_status"] = True
+
+    response = post(case)
+
+    assert response.status_code == 409
+    assert response.json() == {
+        "detail": "REQUEST_ID_CONFLICT",
+    }
+
+    saved = case.client.get(f'/api/workflows/{original["id"]}').json()
+
+    assert "propose_update_task_status" not in saved["manifest"]["allowed_tools"]
+
+
 def call(name, args=None):
     item = SimpleNamespace(
         type="function_call",

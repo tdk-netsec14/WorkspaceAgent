@@ -36,8 +36,7 @@ from app.security.policy import (
     validate_action_scope,
 )
 from app.tools import calendar, gmail
-from app.tools.google import GOOGLE_SCOPES, GoogleAPIError
-
+from app.tools.google import GoogleAPIError, has_google_scopes
 
 APPROVAL_TTL = timedelta(minutes=15)
 WRITABLE_WORKFLOW_STATES = {"COMPLETED", "PARTIAL"}
@@ -66,18 +65,20 @@ def _transaction():
             yield db
 
     except SQLAlchemyError:
-        raise ApprovalError(
-            "APPROVAL_STORAGE_UNAVAILABLE", 503
-        ) from None
+        raise ApprovalError("APPROVAL_STORAGE_UNAVAILABLE", 503) from None
+
 
 def _audit_action(db: DBSession, action: Action, event: str) -> None:
     record_event(
-        db, event, action.owner_id,
+        db,
+        event,
+        action.owner_id,
         workflow_id=action.workflow_id,
         action_id=action.id,
         status=action.status,
         reason_code=action.error_code,
     )
+
 
 def payload_hash(
     action_id: UUID,
@@ -96,17 +97,11 @@ def payload_hash(
         allow_nan=False,
     )
 
-    return hashlib.sha256(
-        canonical.encode("utf-8")
-    ).hexdigest()
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
 def _lock_user(db: DBSession, owner_id: UUID) -> None:
-    user = db.scalar(
-        select(User.id)
-        .where(User.id == owner_id)
-        .with_for_update()
-    )
+    user = db.scalar(select(User.id).where(User.id == owner_id).with_for_update())
 
     if user is None:
         raise ApprovalError("AUTHENTICATION_REQUIRED", 401)
@@ -176,8 +171,7 @@ def _require_integration(
         select(Integration)
         .where(
             Integration.user_id == workflow.owner_id,
-            Integration.generation
-            == workflow.integration_generation,
+            Integration.generation == workflow.integration_generation,
             Integration.is_active.is_(True),
             Integration.encrypted_tokens.is_not(None),
             Integration.encrypted_tokens != "",
@@ -189,20 +183,18 @@ def _require_integration(
         raise ApprovalError("RECONNECT_REQUIRED")
 
     scopes = integration.granted_scopes
+    manifest = _manifest(workflow)
 
-    if (
-        not isinstance(scopes, list)
-        or not all(isinstance(scope, str) for scope in scopes)
-        or not set(GOOGLE_SCOPES).issubset(scopes)
+    if not has_google_scopes(
+        scopes,
+        require_sheet_write=manifest.requires_sheet_write,
     ):
         raise ApprovalError("MISSING_GOOGLE_SCOPES")
 
 
 def _manifest(workflow: Workflow) -> ActionManifest:
     try:
-        return ActionManifest.model_validate(
-            workflow.manifest
-        )
+        return ActionManifest.model_validate(workflow.manifest)
 
     except ValidationError:
         raise ApprovalError("INVALID_MANIFEST") from None
@@ -309,9 +301,7 @@ def stage_action(
             owner_id=context.owner_id,
             kind=kind,
             payload=payload,
-            payload_hash=payload_hash(
-                action_id, kind, payload
-            ),
+            payload_hash=payload_hash(action_id, kind, payload),
             status="PENDING",
             expires_at=expires_at,
         )
@@ -382,12 +372,14 @@ def _record_decision(
         if not approve:
             action.status = "REJECTED"
 
-            db.add(Approval(
-                action_id=action.id,
-                actor_id=auth.user_id,
-                decision="REJECTED",
-                payload_hash=action.payload_hash,
-            ))
+            db.add(
+                Approval(
+                    action_id=action.id,
+                    actor_id=auth.user_id,
+                    decision="REJECTED",
+                    payload_hash=action.payload_hash,
+                )
+            )
 
             _audit_action(db, action, "ACTION_REJECTED")
             return action, None
@@ -432,12 +424,14 @@ def _record_decision(
         action.status = "EXECUTING"
         action.claimed_at = now
 
-        db.add(Approval(
-            action_id=action.id,
-            actor_id=auth.user_id,
-            decision="APPROVED",
-            payload_hash=action.payload_hash,
-        ))
+        db.add(
+            Approval(
+                action_id=action.id,
+                actor_id=auth.user_id,
+                decision="APPROVED",
+                payload_hash=action.payload_hash,
+            )
+        )
 
         _audit_action(db, action, "ACTION_APPROVED")
 
@@ -480,10 +474,7 @@ def _verify_claim(
             claim.action_id,
         )
 
-        if (
-            auth.user_id != claim.owner_id
-            or action.status != "EXECUTING"
-        ):
+        if auth.user_id != claim.owner_id or action.status != "EXECUTING":
             raise ApprovalError("ACTION_STATE_CHANGED")
 
         _require_hash(action, claim.payload_hash)
@@ -516,10 +507,7 @@ def _verify_claim(
         if action.expires_at <= now:
             raise ApprovalError("APPROVAL_EXPIRED")
 
-        if (
-            isinstance(payload, EventPayload)
-            and payload.start <= now
-        ):
+        if isinstance(payload, EventPayload) and payload.start <= now:
             raise ApprovalError("SLOT_IN_PAST")
 
 
@@ -555,9 +543,7 @@ def _slot_is_free(
     claim: _Claim,
     payload: EventPayload,
 ) -> bool:
-    minutes = int(
-        (payload.end - payload.start).total_seconds() / 60
-    )
+    minutes = int((payload.end - payload.start).total_seconds() / 60)
 
     slot = calendar.check_availability(
         claim.owner_id,
@@ -576,23 +562,23 @@ def _slot_is_free(
         end = datetime.fromisoformat(slot["end"])
 
     except (KeyError, ValueError, TypeError):
-        raise GoogleAPIError(
-            "CALENDAR_AVAILABILITY_UNAVAILABLE"
-        ) from None
+        raise GoogleAPIError("CALENDAR_AVAILABILITY_UNAVAILABLE") from None
 
     return start == payload.start and end == payload.end
 
 
-DEFINITE_WRITE_FAILURES = frozenset({
-    "GOOGLE_REQUEST_REJECTED",
-    "RECONNECT_REQUIRED",
-    "GOOGLE_ACCESS_DENIED",
-    "GOOGLE_RESOURCE_NOT_FOUND",
-    "GOOGLE_RATE_LIMITED",
-    "GOOGLE_REFRESH_FAILED",
-    "INVALID_REFRESH_RESPONSE",
-    "CREDENTIAL_STORE_UNAVAILABLE",
-})
+DEFINITE_WRITE_FAILURES = frozenset(
+    {
+        "GOOGLE_REQUEST_REJECTED",
+        "RECONNECT_REQUIRED",
+        "GOOGLE_ACCESS_DENIED",
+        "GOOGLE_RESOURCE_NOT_FOUND",
+        "GOOGLE_RATE_LIMITED",
+        "GOOGLE_REFRESH_FAILED",
+        "INVALID_REFRESH_RESPONSE",
+        "CREDENTIAL_STORE_UNAVAILABLE",
+    }
+)
 
 
 def _execute(
@@ -675,10 +661,7 @@ def _execute(
         or not 1 <= len(provider_id) <= 255
         or not provider_id.isprintable()
         or not provider_id.strip()
-        or (
-            isinstance(payload, EventPayload)
-            and provider_id != claim.action_id.hex
-        )
+        or (isinstance(payload, EventPayload) and provider_id != claim.action_id.hex)
     ):
         return _finish(
             claim,
@@ -711,6 +694,7 @@ def approve_action(
     # Approval and execution claim have committed before provider I/O.
     return _execute(auth, claim)
 
+
 EXECUTION_STALE_AFTER = timedelta(minutes=5)
 
 
@@ -733,9 +717,9 @@ def recover_stale_executions(
         ).all()
 
         for action in actions:
-         action.status = "UNKNOWN"
-         action.error_code = "EXECUTION_UNCONFIRMED"
-         _audit_action(db, action, "ACTION_RECOVERED")
+            action.status = "UNKNOWN"
+            action.error_code = "EXECUTION_UNCONFIRMED"
+            _audit_action(db, action, "ACTION_RECOVERED")
 
         return len(actions)
 
@@ -754,10 +738,7 @@ def _get_unresolved(
         action_id,
     )
 
-    if (
-        action.status != "UNKNOWN"
-        or action.reconciled_at is not None
-    ):
+    if action.status != "UNKNOWN" or action.reconciled_at is not None:
         raise ApprovalError("ACTION_NOT_UNRESOLVED")
 
     _require_hash(action, expected_hash)
@@ -808,13 +789,9 @@ def _calendar_event_matches(
         return False
 
     try:
-        start = datetime.fromisoformat(
-            event["start"]["dateTime"]
-        )
+        start = datetime.fromisoformat(event["start"]["dateTime"])
 
-        end = datetime.fromisoformat(
-            event["end"]["dateTime"]
-        )
+        end = datetime.fromisoformat(event["end"]["dateTime"])
 
     except (KeyError, ValueError, TypeError, OverflowError):
         return False
@@ -863,13 +840,10 @@ def reconcile_calendar(
             502,
         ) from None
 
-    matches = (
-        event is not None
-        and _calendar_event_matches(
-            action_id,
-            event,
-            payload,
-        )
+    matches = event is not None and _calendar_event_matches(
+        action_id,
+        event,
+        payload,
     )
 
     with _transaction() as db:
@@ -885,10 +859,7 @@ def reconcile_calendar(
             action,
         )
 
-        if (
-            workflow.integration_generation != generation
-            or current != payload
-        ):
+        if workflow.integration_generation != generation or current != payload:
             raise ApprovalError("WORKFLOW_SCOPE_CHANGED")
 
         if matches:

@@ -113,6 +113,26 @@ def validate_calendar_fields(
             "Calendar window is shorter than the requested duration"
         )
 
+def validate_listing_fields(
+    enabled: bool,
+    start: datetime | None,
+    end: datetime | None,
+) -> None:
+    if not enabled:
+        if start is not None or end is not None:
+            raise ValueError(
+                "Calendar list fields require listing permission"
+            )
+        return
+
+    if start is None or end is None:
+        raise ValueError("Calendar listing window is required")
+
+    if not timedelta(0) < end - start <= timedelta(days=7):
+        raise ValueError(
+            "Calendar listing window must be at most seven days"
+        )
+
 
 class WorkflowRequest(StrictModel):
     request_id: UUID
@@ -127,6 +147,13 @@ class WorkflowRequest(StrictModel):
 
     allow_draft: StrictBool = False
     allow_event: StrictBool = False
+
+    allow_add_task: StrictBool = False
+    allow_update_task_status: StrictBool = False
+    allow_list_events: StrictBool = False
+    allow_reschedule_event: StrictBool = False
+    calendar_list_start: UTCDateTime | None = None
+    calendar_list_end: UTCDateTime | None = None
 
     recipient: Recipient | None = None
     timezone: TimezoneName
@@ -175,10 +202,25 @@ class WorkflowRequest(StrictModel):
             self.sheet_url is None
             and not self.allow_draft
             and not self.allow_event
+            and not self.allow_list_events
         ):
+            raise ValueError("Select at least one workspace capability")
+
+        if (
+            self.allow_add_task or self.allow_update_task_status
+        ) and self.sheet_url is None:
+            raise ValueError("Spreadsheet writes require a spreadsheet")
+
+        if self.allow_reschedule_event and not self.allow_list_events:
             raise ValueError(
-                "Select at least one workspace capability"
+                "Rescheduling requires calendar listing permission"
             )
+
+        validate_listing_fields(
+            self.allow_list_events,
+            self.calendar_list_start,
+            self.calendar_list_end,
+        )
 
         if self.allow_draft != (self.recipient is not None):
             raise ValueError(
@@ -193,11 +235,8 @@ class WorkflowRequest(StrictModel):
 
         if self.allow_event:
             validate_calendar_fields(*fields)
-
         elif any(value is not None for value in fields):
-            raise ValueError(
-                "Calendar fields require event permission"
-            )
+            raise ValueError("Calendar fields require event permission")
 
         return self
 

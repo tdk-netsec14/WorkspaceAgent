@@ -20,7 +20,7 @@ from app.schemas import (
 from app.security.manifest import ActionManifest
 from app.tools import calendar, sheets
 from app.tools.analysis import analyse_tasks
-from app.tools.google import GOOGLE_SCOPES, GoogleAPIError
+from app.tools.google import GoogleAPIError, has_google_scopes
 from app.tools.sheets import TaskRow
 
 
@@ -82,14 +82,15 @@ def _load_scope(
 
         generation, snapshot, scopes = row
 
-        if (
-            not isinstance(scopes, list)
-            or not all(isinstance(scope, str) for scope in scopes)
-            or not set(GOOGLE_SCOPES).issubset(scopes)
+        manifest = ActionManifest.model_validate(snapshot)
+
+        if not has_google_scopes(
+            scopes,
+            require_sheet_write=manifest.requires_sheet_write,
         ):
             raise PolicyDenied("MISSING_GOOGLE_SCOPES")
 
-        return generation, ActionManifest.model_validate(snapshot)
+        return generation, manifest
 
     except SQLAlchemyError:
         raise PolicyDenied("POLICY_STORAGE_UNAVAILABLE") from None
