@@ -46,6 +46,14 @@ Preserve the original meeting duration and supply the proposed start time
 with an explicit timezone offset.
 A pending rescheduling proposal has not modified Google Calendar.
 Never claim that an unapproved change has been executed.
+
+For spreadsheet task additions and status updates, always call
+read_sheet first and wait for its successful result.
+Never call propose_add_task or propose_update_task_status before
+the spreadsheet has been successfully read.
+Use the spreadsheet contents to identify existing tasks and
+avoid duplicate task additions.
+If a required prerequisite fails, do not attempt the dependent action.
 """
 
 
