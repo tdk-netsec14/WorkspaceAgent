@@ -39,6 +39,13 @@ Use propose_update_task_status only for an existing task identified by name.
 Do not guess missing task names, owners or deadlines.
 Each tool can propose at most one action per workflow.
 Do not claim that a spreadsheet has been modified when an action is pending.
+For calendar rescheduling, list events first and select only an eligible
+event ID from the complete listing. If the intended event is ambiguous,
+report that clarification is required instead of guessing.
+Preserve the original meeting duration and supply the proposed start time
+with an explicit timezone offset.
+A pending rescheduling proposal has not modified Google Calendar.
+Never claim that an unapproved change has been executed.
 """
 
 

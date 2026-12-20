@@ -1,3 +1,4 @@
+import httpx
 import json
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
@@ -2405,3 +2406,671 @@ def test_sheet_write_full_spreadsheet(sheet_write_case):
     assert saved["result"]["steps"][-1]["reason_code"] == "SHEET_FULL"
 
     case.writer.assert_not_called()
+
+
+@pytest.fixture
+def calendar_reschedule_case(case, monkeypatch):
+    now = utc_now().replace(
+        second=0,
+        microsecond=0,
+    )
+
+    old_start = now + timedelta(days=2)
+    new_start = now + timedelta(days=3)
+
+    old_end = old_start + timedelta(minutes=30)
+    new_end = new_start + timedelta(minutes=30)
+
+    case.body.update(
+        request=(f"Move the project review to " f"{new_start.isoformat()}."),
+        sheet_url=None,
+        allow_list_events=True,
+        allow_reschedule_event=True,
+        calendar_list_start=(now + timedelta(days=1)).isoformat(),
+        calendar_list_end=(now + timedelta(days=6)).isoformat(),
+    )
+
+    case.original_event = {
+        "id": "review123",
+        "etag": '"v1"',
+        "status": "confirmed",
+        "summary": "Project review",
+        "start": {
+            "dateTime": old_start.isoformat(),
+        },
+        "end": {
+            "dateTime": old_end.isoformat(),
+        },
+        "eventType": "default",
+        "organizer": {"self": True},
+    }
+
+    case.listing = {
+        "items": [case.original_event],
+        "timeZone": "UTC",
+    }
+
+    case.current_event = dict(case.original_event)
+
+    case.new_start = new_start.isoformat()
+    case.new_end = new_end.isoformat()
+
+    updated = {
+        **case.original_event,
+        "etag": '"v2"',
+        "start": {
+            "dateTime": case.new_start,
+        },
+        "end": {
+            "dateTime": case.new_end,
+        },
+    }
+
+    def get_response(url, **kwargs):
+        if url.endswith("/primary/events"):
+            return httpx.Response(
+                200,
+                json=case.listing,
+            )
+
+        if url.endswith("/primary/events/review123"):
+            return httpx.Response(
+                200,
+                json=case.current_event,
+            )
+
+        raise AssertionError("Unexpected Google GET")
+
+    case.calendar_get = MagicMock(side_effect=get_response)
+
+    case.calendar_patch = MagicMock(
+        return_value=httpx.Response(
+            200,
+            json=updated,
+        )
+    )
+
+    case.free.return_value = {
+        "start": case.new_start,
+        "end": case.new_end,
+    }
+
+    monkeypatch.setattr(
+        calendar,
+        "get_google_access_token",
+        MagicMock(return_value="synthetic-token"),
+    )
+
+    monkeypatch.setattr(
+        calendar.httpx,
+        "get",
+        case.calendar_get,
+    )
+
+    monkeypatch.setattr(
+        calendar.httpx,
+        "patch",
+        case.calendar_patch,
+    )
+
+    monkeypatch.setattr(
+        calendar,
+        "check_availability",
+        case.free,
+    )
+
+    monkeypatch.setattr(
+        calendar,
+        "post_google_json",
+        MagicMock(side_effect=AssertionError("Unexpected Google POST")),
+    )
+
+    return case
+
+
+def run_reschedule_workflow(
+    case,
+    *,
+    background=False,
+    **changes,
+):
+    case.model.side_effect = [
+        call("list_events"),
+        call(
+            "propose_reschedule_event",
+            {
+                "event_id": "review123",
+                "start": case.new_start,
+                **changes,
+            },
+        ),
+        final(),
+    ]
+
+    if not background:
+        return create(case)
+
+    response = post(
+        case,
+        "/api/workflows?background=true",
+    )
+
+    assert response.status_code == 202, response.text
+
+    initial = response.json()
+
+    assert initial["status"] == "RUNNING"
+    assert initial["actions"] == []
+
+    saved = case.client.get(f'/api/workflows/{initial["id"]}')
+
+    assert saved.status_code == 200, saved.text
+
+    return saved.json()
+
+
+def pending_reschedule(
+    case,
+    *,
+    background=False,
+):
+    saved = run_reschedule_workflow(
+        case,
+        background=background,
+    )
+
+    assert saved["status"] == "COMPLETED", saved["result"]
+
+    assert len(saved["actions"]) == 1, saved["result"]
+
+    action = saved["actions"][0]
+
+    assert action["kind"] == "CALENDAR_RESCHEDULE"
+    assert action["status"] == "PENDING"
+
+    return saved, action
+
+
+def assert_reschedule_blocked(
+    case,
+    saved,
+    reason,
+):
+    assert saved["status"] == "PARTIAL", saved["result"]
+
+    assert saved["actions"] == []
+
+    step = saved["result"]["steps"][-1]
+
+    assert step["tool"] == "propose_reschedule_event"
+    assert step["status"] == "BLOCKED"
+    assert step["reason_code"] == reason
+
+    case.calendar_patch.assert_not_called()
+
+
+def test_calendar_reschedule_workflow_approve_and_replay(
+    calendar_reschedule_case,
+):
+    c = calendar_reschedule_case
+
+    saved, action = pending_reschedule(
+        c,
+        background=True,
+    )
+
+    assert saved["manifest"]["allowed_tools"] == [
+        "list_events",
+        "propose_reschedule_event",
+    ]
+
+    assert [step["status"] for step in saved["result"]["steps"]] == ["OK", "PENDING"]
+
+    assert action["payload"]["event_id"] == "review123"
+    assert action["payload"]["etag"] == '"v1"'
+
+    c.calendar_patch.assert_not_called()
+    c.event.assert_not_called()
+
+    inbox = c.client.get("/api/actions/pending")
+
+    assert inbox.status_code == 200
+
+    assert [item["action"]["id"] for item in inbox.json()] == [action["id"]]
+
+    replay = post(
+        c,
+        "/api/workflows?background=true",
+    )
+
+    assert replay.status_code == 200
+
+    assert replay.json()["id"] == saved["id"]
+
+    assert c.model.call_count == 3
+
+    response = decide(c, action)
+
+    assert response.status_code == 200, response.text
+    assert response.json()["status"] == "SUCCEEDED"
+
+    assert response.json()["provider_id"] == "review123"
+
+    c.calendar_patch.assert_called_once()
+
+    kwargs = c.calendar_patch.call_args.kwargs
+
+    assert kwargs["headers"]["If-Match"] == '"v1"'
+
+    assert kwargs["json"]["start"]["dateTime"] == c.new_start
+
+    assert kwargs["json"]["end"]["dateTime"] == c.new_end
+
+    assert set(kwargs["json"]) == {
+        "start",
+        "end",
+    }
+
+    c.event.assert_not_called()
+
+    assert c.free.call_count == 2
+
+    detail = c.client.get(f'/api/workflows/{saved["id"]}').json()
+
+    assert detail["actions"][0]["status"] == "SUCCEEDED"
+
+    audit = [entry["event"] for entry in detail["audit_events"]]
+
+    assert "ACTION_STAGED" in audit
+    assert "ACTION_APPROVED" in audit
+    assert "ACTION_FINISHED" in audit
+
+    assert c.client.get("/api/actions/pending").json() == []
+
+    duplicate = decide(c, action)
+
+    assert duplicate.status_code == 409
+
+    assert duplicate.json()["detail"] == "ACTION_NOT_PENDING"
+
+    c.calendar_patch.assert_called_once()
+
+def test_calendar_reschedule_workflow_reject(
+    calendar_reschedule_case,
+):
+    c = calendar_reschedule_case
+
+    saved, action = pending_reschedule(c)
+
+    response = decide(c, action, "reject")
+
+    assert response.status_code == 200
+    assert response.json()["status"] == "REJECTED"
+
+    assert c.client.get(
+        "/api/actions/pending"
+    ).json() == []
+
+    detail = c.client.get(
+        f'/api/workflows/{saved["id"]}'
+    ).json()
+
+    assert detail["actions"][0]["status"] == "REJECTED"
+
+    assert decide(c, action).status_code == 409
+
+    c.calendar_patch.assert_not_called()
+
+def test_calendar_reschedule_workflow_invalid_approval(
+    calendar_reschedule_case,
+):
+    c = calendar_reschedule_case
+
+    _, action = pending_reschedule(c)
+
+    url = f'/api/actions/{action["id"]}/approve'
+
+    body = {
+        "payload_hash": action["payload_hash"],
+    }
+
+    assert c.client.post(
+        url,
+        json=body,
+    ).status_code == 403
+
+    assert post(
+        c,
+        url,
+        {
+            **body,
+            "start": c.new_start,
+        },
+    ).status_code == 422
+
+    bad_hash = post(
+        c,
+        url,
+        {"payload_hash": "f" * 64},
+    )
+
+    assert bad_hash.status_code == 409
+
+    assert (
+        bad_hash.json()["detail"]
+        == "PAYLOAD_MISMATCH"
+    )
+
+    c.calendar_patch.assert_not_called()
+
+def test_calendar_reschedule_workflow_permission(
+    calendar_reschedule_case,
+):
+    c = calendar_reschedule_case
+
+    c.body["allow_reschedule_event"] = False
+
+    saved = run_reschedule_workflow(c)
+
+    assert_reschedule_blocked(
+        c,
+        saved,
+        "TOOL_NOT_ALLOWED",
+    )
+
+def test_calendar_reschedule_workflow_unlisted_event(
+    calendar_reschedule_case,
+):
+    c = calendar_reschedule_case
+
+    saved = run_reschedule_workflow(
+        c,
+        event_id="other-event",
+    )
+
+    assert_reschedule_blocked(
+        c,
+        saved,
+        "EVENT_NOT_LISTED",
+    )
+
+def test_calendar_reschedule_workflow_truncated_listing(
+    calendar_reschedule_case,
+):
+    c = calendar_reschedule_case
+
+    c.listing["nextPageToken"] = "next-page"
+
+    saved = run_reschedule_workflow(c)
+
+    assert_reschedule_blocked(
+        c,
+        saved,
+        "CALENDAR_LIST_INCOMPLETE",
+    )
+
+def test_calendar_reschedule_workflow_injected_fields(
+    calendar_reschedule_case,
+):
+    c = calendar_reschedule_case
+
+    saved = run_reschedule_workflow(
+        c,
+        etag='"fake"',
+    )
+
+    assert_reschedule_blocked(
+        c,
+        saved,
+        "INVALID_ARGUMENTS",
+    )
+
+def test_calendar_reschedule_workflow_changed_event(
+    calendar_reschedule_case,
+):
+    c = calendar_reschedule_case
+
+    _, action = pending_reschedule(c)
+
+    c.current_event["etag"] = '"changed"'
+
+    result = decide(c, action)
+
+    assert result.status_code == 200
+
+    assert result.json()["status"] == "STALE"
+
+    assert (
+        result.json()["error_code"]
+        == "CALENDAR_EVENT_STALE"
+    )
+
+    c.calendar_patch.assert_not_called()
+
+def test_calendar_reschedule_workflow_busy_target(
+    calendar_reschedule_case,
+):
+    c = calendar_reschedule_case
+
+    _, action = pending_reschedule(c)
+
+    c.free.return_value = None
+
+    result = decide(c, action)
+
+    assert result.status_code == 200
+
+    assert result.json()["status"] == "STALE"
+
+    assert (
+        result.json()["error_code"]
+        == "SLOT_NO_LONGER_AVAILABLE"
+    )
+
+    c.calendar_patch.assert_not_called()
+
+def test_calendar_reschedule_workflow_concurrent_change(
+    calendar_reschedule_case,
+):
+    c = calendar_reschedule_case
+
+    _, action = pending_reschedule(c)
+
+    c.calendar_patch.return_value = httpx.Response(412)
+
+    result = decide(c, action)
+
+    assert result.status_code == 200
+
+    assert result.json()["status"] == "STALE"
+
+    assert (
+        result.json()["error_code"]
+        == "CALENDAR_EVENT_STALE"
+    )
+
+    c.calendar_patch.assert_called_once()
+
+def test_calendar_reschedule_workflow_unknown_and_recovery(
+    calendar_reschedule_case,
+):
+    c = calendar_reschedule_case
+
+    _, first = pending_reschedule(c)
+
+    c.calendar_patch.side_effect = httpx.ReadTimeout(
+        "synthetic timeout"
+    )
+
+    response = decide(c, first)
+
+    assert response.status_code == 200
+    assert response.json()["status"] == "UNKNOWN"
+
+    assert (
+        response.json()["error_code"]
+        == "GOOGLE_WRITE_UNKNOWN"
+    )
+
+    c.body["request_id"] = str(uuid4())
+
+    _, second = pending_reschedule(c)
+
+    blocked = decide(c, second)
+
+    assert blocked.status_code == 409
+
+    assert (
+        blocked.json()["detail"]
+        == "UNRESOLVED_ACTION"
+    )
+
+    c.calendar_patch.assert_called_once()
+
+    assert decide(
+        c,
+        first,
+        "reconcile-calendar",
+    ).status_code == 409
+
+    acknowledged = post(
+        c,
+        f'/api/actions/{first["id"]}/acknowledge-unknown',
+        {
+            "payload_hash": first["payload_hash"],
+            "inspected": True,
+        },
+    )
+
+    assert acknowledged.status_code == 200
+
+    assert acknowledged.json()["status"] == "UNKNOWN"
+
+    assert (
+        acknowledged.json()["reconciled_at"]
+        is not None
+    )
+
+    assert decide(c, first).status_code == 409
+
+    c.calendar_patch.side_effect = None
+
+    assert (
+        decide(c, second).json()["status"]
+        == "SUCCEEDED"
+    )
+
+    assert c.calendar_patch.call_count == 2
+
+def test_calendar_reschedule_workflow_interrupted_claim(
+    calendar_reschedule_case,
+    postgres_sessions,
+    monkeypatch,
+):
+    c = calendar_reschedule_case
+
+    saved, action = pending_reschedule(c)
+
+    monkeypatch.setattr(
+        approvals,
+        "_execute",
+        MagicMock(
+            side_effect=approvals.ApprovalError(
+                "APPROVAL_STORAGE_UNAVAILABLE",
+                503,
+            ),
+        ),
+    )
+
+    assert decide(c, action).status_code == 503
+
+    with postgres_sessions.begin() as db:
+        db.execute(
+            update(Action)
+            .where(
+                Action.id == UUID(action["id"])
+            )
+            .values(
+                claimed_at=(
+                    utc_now() - timedelta(minutes=6)
+                )
+            )
+        )
+
+    recovered = post(
+        c,
+        "/api/actions/recover",
+        {},
+    )
+
+    assert recovered.status_code == 200
+
+    assert recovered.json()["recovered"] == 1
+
+    detail = c.client.get(
+        f'/api/workflows/{saved["id"]}'
+    ).json()
+
+    assert detail["actions"][0]["status"] == "UNKNOWN"
+
+    assert decide(c, action).status_code == 409
+
+    c.calendar_patch.assert_not_called()
+
+def test_calendar_reschedule_workflow_owner_isolation(
+    calendar_reschedule_case,
+    postgres_sessions,
+):
+    c = calendar_reschedule_case
+
+    saved, action = pending_reschedule(c)
+
+    other = uuid4()
+
+    token, csrf = (
+        google.generate_token(),
+        google.generate_token(),
+    )
+
+    with postgres_sessions.begin() as db:
+        db.add(User(
+            id=other,
+            google_sub=str(other),
+            email="tester@gmail.com",
+        ))
+
+        db.flush()
+
+        db.add(Session(
+            user_id=other,
+            token_hash=google.hash_token(token),
+            csrf_hash=google.hash_token(csrf),
+            expires_at=(
+                utc_now() + timedelta(hours=1)
+            ),
+        ))
+
+    c.client.cookies.set(
+        auth.SESSION_COOKIE,
+        token,
+    )
+
+    c.client.cookies.set(
+        auth.CSRF_COOKIE,
+        csrf,
+    )
+
+    c.headers["X-CSRF-Token"] = csrf
+
+    assert c.client.get(
+        f'/api/workflows/{saved["id"]}'
+    ).status_code == 404
+
+    assert c.client.get(
+        "/api/actions/pending"
+    ).json() == []
+
+    assert decide(c, action).status_code == 404
+
+    c.calendar_patch.assert_not_called()
+
