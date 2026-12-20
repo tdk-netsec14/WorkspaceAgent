@@ -1034,3 +1034,87 @@ details[open] > .tool-summary::after {
   font-size: 11px;
   overflow-wrap: anywhere;
 }
+/* Approval inbox and history filters */
+
+.page-filters {
+  margin: 10px 0 14px;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: #f8fafb;
+}
+
+.page-filter-fields {
+  display: grid;
+  grid-template-columns: repeat(
+    auto-fit,
+    minmax(min(100%, 150px), 1fr)
+  );
+  gap: 10px;
+}
+
+.page-filter-fields label {
+  display: grid;
+  gap: 5px;
+  min-width: 0;
+  font-size: 12px;
+  font-weight: 600;
+  color: #233744;
+}
+
+.page-filter-fields input,
+.page-filter-fields select {
+  width: 100%;
+  min-width: 0;
+  padding: 9px 10px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: #fff;
+  color: #172b36;
+  font: inherit;
+  font-weight: 400;
+}
+
+.page-filter-footer {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.page-filter-footer p {
+  margin: 0;
+}
+
+.page-filter-footer button {
+  padding: 6px 10px;
+  font-size: 12px;
+}
+
+.inbox-review-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.6fr);
+  gap: 22px;
+  margin-top: 16px;
+}
+
+.inbox-list-panel,
+.inbox-review-panel {
+  min-width: 0;
+}
+
+.inbox-review-panel h4 {
+  margin: 0 0 10px;
+}
+
+.inbox-list-panel .workflow-row strong {
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 1050px) {
+  .inbox-review-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
