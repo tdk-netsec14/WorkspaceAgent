@@ -2,12 +2,17 @@ import type { ReactNode } from "react";
 
 export type WorkspacePage =
   | "workspace"
+  | "automations"
   | "history"
   | "approvals"
   | "integrations";
 
-const pages: { id: WorkspacePage; label: string }[] = [
+const pages: {
+  id: WorkspacePage;
+  label: string;
+}[] = [
   { id: "workspace", label: "Workspace" },
+  { id: "automations", label: "Automations" },
   { id: "history", label: "History" },
   { id: "approvals", label: "Approvals" },
   { id: "integrations", label: "Integrations" },

@@ -8,7 +8,12 @@ import ActionReview, {
   type RunOperation,
 } from "./ActionReview";
 import type { WorkspacePage } from "./WorkspaceShell";
-import WorkflowForm, { ManifestScope } from "./WorkflowForm";
+import WorkflowForm, {
+  ManifestScope,
+  type WorkflowFormHandle,
+} from "./WorkflowForm";
+import AutomationLibrary from "./AutomationLibrary";
+import type { AutomationTemplate } from "../automationTemplates";
 import ExecutionTimeline from "./ExecutionTimeline";
 import {
   ApiError,
@@ -122,16 +127,21 @@ function WorkflowDetailPanel({
 interface Props {
   page: WorkspacePage;
   onOpenHistory: () => void;
+  onOpenWorkspace: () => void;
   onAuthFailure: (status: 401 | 403) => void;
 }
 
 export default function WorkflowDashboard({
   page,
   onOpenHistory,
+  onOpenWorkspace,
   onAuthFailure,
 }: Props) {
+  const formRef = useRef<WorkflowFormHandle>(null);
+const [templateNotice, setTemplateNotice] = useState("");
   const [workspaceRun, setWorkspaceRun] =
   useState<{ id: string; request: string } | null>(null);
+  
   const [offset, setOffset] = useState(0);
   const [revision, setRevision] = useState(0);
 
@@ -368,7 +378,27 @@ const historyDetail =
     refresh();
   }
 
+  function handleTemplate(template: AutomationTemplate) {
+  if (workspaceRun !== null || operationInFlight.current) {
+    return;
+  }
+
+  const result = formRef.current?.loadTemplate(template);
+
+  if (result === "loaded") {
+    setTemplateNotice("");
+    onOpenWorkspace();
+  } else if (result === "blocked") {
+    setTemplateNotice(
+      "The template was not loaded because a reviewed or submitted request was open. Finish or edit that request in Workspace, then try again.",
+    );
+  } else {
+    setTemplateNotice("");
+  }
+}
+
    function handleCreated(workflow: WorkflowDetail) {
+    setTemplateNotice("");
   setWorkspaceRun({
     id: workflow.id,
     request: workflow.request,
@@ -384,10 +414,11 @@ const historyDetail =
       <div hidden={page !== "workspace"}>
   <div hidden={workspaceRun !== null}>
     <WorkflowForm
-      onCreated={handleCreated}
-      onRefreshHistory={refreshLatest}
-      onAuthFailure={onAuthFailure}
-    />
+  formRef={formRef}
+  onCreated={handleCreated}
+  onRefreshHistory={refreshLatest}
+  onAuthFailure={onAuthFailure}
+/>
   </div>
 
   {workspaceRun && (
@@ -402,9 +433,27 @@ const historyDetail =
         refreshLatest();
         onOpenHistory();
       }}
-      onNewRequest={() => setWorkspaceRun(null)}
+      onNewRequest={() => {
+  setWorkspaceRun(null);
+  setTemplateNotice("");
+}}
     />
   )}
+</div>
+
+<div hidden={page !== "automations"}>
+  <AutomationLibrary
+    blockedReason={
+      workspaceRun !== null
+        ? "A workspace run is open. Finish it and select New request in Workspace before using another template."
+        : operationBusy
+          ? "An action request is in progress. Wait for its saved outcome."
+          : null
+    }
+    notice={templateNotice}
+    onSelect={handleTemplate}
+    onOpenWorkspace={onOpenWorkspace}
+  />
 </div>
 
       {operationBusy && (

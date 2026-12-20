@@ -268,10 +268,11 @@ export default function App() {
 
         {!busy && (
           <WorkflowDashboard
-            page={page}
-            onOpenHistory={() => setPage("history")}
-            onAuthFailure={handleAuthFailure}
-          />
+  page={page}
+  onOpenHistory={() => setPage("history")}
+  onOpenWorkspace={() => setPage("workspace")}
+  onAuthFailure={handleAuthFailure}
+/>
         )}
       </WorkspaceShell>
     );
