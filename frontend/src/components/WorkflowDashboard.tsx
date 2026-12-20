@@ -1,3 +1,4 @@
+import AgentRun from "./AgentRun";
 import { useEffect, useRef, useState } from "react";
 import ApprovalInbox from "./ApprovalInbox";
 import ActionReview, {
@@ -154,6 +155,8 @@ export default function WorkflowDashboard({
   onOpenHistory,
   onAuthFailure,
 }: Props) {
+  const [workspaceRun, setWorkspaceRun] =
+  useState<{ id: string; request: string } | null>(null);
   const [offset, setOffset] = useState(0);
   const [revision, setRevision] = useState(0);
 
@@ -182,23 +185,32 @@ export default function WorkflowDashboard({
   const rows = currentHistory?.data ?? [];
 
   const selectedId =
-    rows.find(row => row.id === selection)?.id ??
-    rows[0]?.id;
+  rows.find(row => row.id === selection)?.id ??
+  rows[0]?.id;
 
-  const detailKey =
-    `${historyKey}:${selectedId ?? ""}`;
+const activeId = page === "history"
+  ? selectedId
+  : workspaceRun?.id ?? selectedId;
 
-  const currentDetail =
-    detail?.key === detailKey ? detail : null;
+const detailKey = `${historyKey}:${activeId ?? ""}`;
+
+const currentDetail =
+  detail?.key === detailKey ? detail : null;
+
+const workspaceDetail =
+  activeId === workspaceRun?.id ? currentDetail : null;
+
+const historyDetail =
+  activeId === selectedId ? currentDetail : null;
 
   const inboxRefreshKey = [
-    revision,
-    selectedId,
-    currentDetail?.data?.status,
-    currentDetail?.data?.actions
-      .map(action => `${action.id}:${action.status}`)
-      .join(","),
-  ].join(":");
+  revision,
+  activeId,
+  currentDetail?.data?.status,
+  currentDetail?.data?.actions
+    .map(action => `${action.id}:${action.status}`)
+    .join(","),
+].join(":");
 
   useEffect(() => {
     const controller = new AbortController();
@@ -234,9 +246,8 @@ export default function WorkflowDashboard({
   }, [offset, historyKey, onAuthFailure]);
 
     useEffect(() => {
-    if (!selectedId) return;
-
-    const workflowId = selectedId;
+  if (!activeId) return;
+  const workflowId = activeId;
     const controller = new AbortController();
     let timer: number | undefined;
 
@@ -316,7 +327,7 @@ export default function WorkflowDashboard({
         window.clearTimeout(timer);
       }
     };
-  }, [selectedId, detailKey, historyKey, onAuthFailure]);
+  }, [activeId, detailKey, historyKey, onAuthFailure]);
 
   function refresh() {
     setRevision(value => value + 1);
@@ -382,22 +393,44 @@ export default function WorkflowDashboard({
     refresh();
   }
 
-    function handleCreated(workflow: WorkflowDetail) {
-    setSelection(workflow.id);
-    setDetail(null);
-    refreshLatest();
-    onOpenHistory();
-  }
+   function handleCreated(workflow: WorkflowDetail) {
+  setWorkspaceRun({
+    id: workflow.id,
+    request: workflow.request,
+  });
+
+  setSelection(workflow.id);
+  setDetail(null);
+  refreshLatest();
+}
 
   return (
     <>
       <div hidden={page !== "workspace"}>
-        <WorkflowForm
-          onCreated={handleCreated}
-          onRefreshHistory={refreshLatest}
-          onAuthFailure={onAuthFailure}
-        />
-      </div>
+  <div hidden={workspaceRun !== null}>
+    <WorkflowForm
+      onCreated={handleCreated}
+      onRefreshHistory={refreshLatest}
+      onAuthFailure={onAuthFailure}
+    />
+  </div>
+
+  {workspaceRun && (
+    <AgentRun
+      request={workspaceRun.request}
+      workflow={workspaceDetail?.data ?? null}
+      error={workspaceDetail?.error}
+      busy={operationBusy}
+      onRefresh={refresh}
+      onOpenHistory={() => {
+        setSelection(workspaceRun.id);
+        refreshLatest();
+        onOpenHistory();
+      }}
+      onNewRequest={() => setWorkspaceRun(null)}
+    />
+  )}
+</div>
 
       {operationBusy && (
         <p role="status">Processing action request…</p>
@@ -537,24 +570,24 @@ export default function WorkflowDashboard({
             </nav>
 
             {selectedId ? (
-              !currentDetail ? (
-                <p role="status">Loading workflow details…</p>
-              ) : currentDetail.error ? (
-                <p className="notice" role="alert">
-                  {currentDetail.error}
-                </p>
-              ) : (
-                currentDetail.data && (
-                  <WorkflowDetailPanel
-                    workflow={currentDetail.data}
-                    busy={operationBusy}
-                    runOperation={runOperation}
-                  />
-                )
-              )
-            ) : (
-              <p>Select a workflow to view details.</p>
-            )}
+  !historyDetail ? (
+    <p role="status">Loading workflow details…</p>
+  ) : historyDetail.error ? (
+    <p className="notice" role="alert">
+      {historyDetail.error}
+    </p>
+  ) : (
+    historyDetail.data && (
+      <WorkflowDetailPanel
+        workflow={historyDetail.data}
+        busy={operationBusy}
+        runOperation={runOperation}
+      />
+    )
+  )
+) : (
+  <p>Select a workflow to view details.</p>
+)}
           </div>
         )}
       </section>

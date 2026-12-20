@@ -8,6 +8,7 @@ export const SHEET_RANGE = "Tasks!A1:D51";
 
 export interface WorkflowFields {
   request: string;
+  allowSheet: boolean;
   sheetUrl: string;
   allowDraft: boolean;
   allowEvent: boolean;
@@ -19,6 +20,7 @@ export interface WorkflowFields {
 
 export const initialFields: WorkflowFields = {
   request: "",
+  allowSheet: false,
   sheetUrl: "",
   allowDraft: false,
   allowEvent: false,
@@ -54,7 +56,7 @@ function sheetId(value: string): string {
     !match
   ) {
     throw new Error(
-      "Use an HTTPS Google Sheets document URL from docs.google.com.",
+      "Use an HTTPS Google Sheets document URL from docs.google.com."
     );
   }
 
@@ -84,13 +86,11 @@ function localDate(value: string): Date {
   }
 
   const date = new Date(value);
-
   const pad = (n: number) => String(n).padStart(2, "0");
 
   const local =
-    `${date.getFullYear()}-${pad(date.getMonth() + 1)}` +
-    `-${pad(date.getDate())}T${pad(date.getHours())}` +
-    `:${pad(date.getMinutes())}`;
+    `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}` +
+    `T${pad(date.getHours())}:${pad(date.getMinutes())}`;
 
   if (!Number.isFinite(date.getTime()) || local !== value) {
     throw new Error("Choose a valid local date and time.");
@@ -107,11 +107,21 @@ export function buildReview(
 
   if (!request || request.length > 2000) {
     throw new Error(
-      "Enter a workflow request of up to 2,000 characters.",
+      "Enter a workflow request of up to 2,000 characters."
     );
   }
 
-  const id = sheetId(fields.sheetUrl);
+  if (
+    !fields.allowSheet &&
+    !fields.allowDraft &&
+    !fields.allowEvent
+  ) {
+    throw new Error("Select at least one workspace capability.");
+  }
+
+  const id = fields.allowSheet
+    ? sheetId(fields.sheetUrl)
+    : null;
 
   const recipient = fields.allowDraft
     ? recipientAddress(fields.recipient)
@@ -136,7 +146,7 @@ export function buildReview(
       duration > 120
     ) {
       throw new Error(
-        "Event duration must be a whole number from 15 to 120 minutes.",
+        "Event duration must be a whole number from 15 to 120 minutes."
       );
     }
 
@@ -146,7 +156,7 @@ export function buildReview(
       minutes > 1440
     ) {
       throw new Error(
-        "Choose a future window of up to 24 hours that fits the event.",
+        "Choose a future window of up to 24 hours that fits the event."
       );
     }
 
@@ -154,10 +164,11 @@ export function buildReview(
     end = to.toISOString();
   }
 
-  const allowedTools: ToolName[] = [
-    "read_sheet",
-    "analyse_tasks",
-  ];
+  const allowedTools: ToolName[] = [];
+
+  if (fields.allowSheet) {
+    allowedTools.push("read_sheet", "analyse_tasks");
+  }
 
   if (fields.allowEvent) {
     allowedTools.push("check_availability");
@@ -176,26 +187,26 @@ export function buildReview(
       request_id: crypto.randomUUID(),
       request,
       confirmed: false,
-      sheet_url: `https://docs.google.com/spreadsheets/d/${id}/edit`,
+      sheet_url: id === null
+        ? null
+        : `https://docs.google.com/spreadsheets/d/${id}/edit`,
       allow_draft: fields.allowDraft,
       allow_event: fields.allowEvent,
       timezone,
-
-      ...(recipient !== null ? {
-        recipient,
-      } : {}),
-
-      ...(start !== null && end !== null && duration !== null ? {
-        window_start: start,
-        window_end: end,
-        duration_minutes: duration,
-      } : {}),
+      ...(recipient !== null ? { recipient } : {}),
+      ...(start !== null && end !== null && duration !== null
+        ? {
+            window_start: start,
+            window_end: end,
+            duration_minutes: duration,
+          }
+        : {}),
     },
 
     manifest: {
       allowed_tools: allowedTools,
       sheet_id: id,
-      sheet_range: SHEET_RANGE,
+      sheet_range: id === null ? null : SHEET_RANGE,
       recipient,
       calendar_id: fields.allowEvent ? "primary" : null,
       timezone,

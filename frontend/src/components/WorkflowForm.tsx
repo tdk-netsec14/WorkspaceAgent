@@ -141,7 +141,6 @@ export default function WorkflowForm({
   const [attempted, setAttempted] = useState(false);
   const [uncertain, setUncertain] = useState(false);
   const [error, setError] = useState("");
-  const [notice, setNotice] = useState("");
 
   const inFlight = useRef(false);
 
@@ -155,14 +154,12 @@ export default function WorkflowForm({
     }));
 
     setError("");
-    setNotice("");
   }
 
   function prepare(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
 
     setError("");
-    setNotice("");
 
     try {
       setReview(buildReview(fields, timezone));
@@ -222,10 +219,6 @@ export default function WorkflowForm({
 
       onCreated(result);
 
-      setNotice(result.status === "RUNNING"
-  ? "Workflow accepted. Follow live progress in History."
-  : `Workflow saved with status ${result.status}. Review its recorded actions in History.`);
-
       setFields(initialFields);
       setReview(null);
       setConfirmed(false);
@@ -258,18 +251,31 @@ export default function WorkflowForm({
     }
   }
 
-  return (
+    return (
     <section
       className="workflow-form"
       aria-labelledby="new-workflow-heading"
       aria-busy={busy}
     >
-      <h2 id="new-workflow-heading">New workflow</h2>
+      <div className="agent-intro">
+        <h2 id="new-workflow-heading">
+          {review
+            ? "Confirm your request"
+            : "What would you like to get done?"}
+        </h2>
 
-      {notice && <p role="status">{notice}</p>}
+        {!review && (
+          <p>
+            Describe your task, then choose the capabilities
+            the agent may use.
+          </p>
+        )}
+      </div>
 
       {error && (
-        <p className="notice" role="alert">{error}</p>
+        <p className="notice" role="alert">
+          {error}
+        </p>
       )}
 
       {review ? (
@@ -280,9 +286,11 @@ export default function WorkflowForm({
             {review.body.request}
           </p>
 
-          <p className="plain-text">
-            Spreadsheet: {review.body.sheet_url}
-          </p>
+          {review.body.sheet_url && (
+            <p className="plain-text">
+              Spreadsheet: {review.body.sheet_url}
+            </p>
+          )}
 
           {review.manifest.calendar_id && (
             <p className="fine">
@@ -296,11 +304,10 @@ export default function WorkflowForm({
           <ManifestScope manifest={review.manifest} />
 
           <p className="fine">
-            The server validates and stores the final
-            permission scope. The agent may read permitted
-            data and send relevant content to the configured
-            LLM. Creating a draft or event requires separate
-            approval.
+            The server validates and stores the final permission
+            scope. The agent may read permitted data and send
+            relevant content to the configured LLM. Creating a
+            draft or event requires separate approval.
           </p>
 
           <p className="fine request-id">
@@ -325,7 +332,6 @@ export default function WorkflowForm({
               }
               required
             />
-
             I confirm this request and permission scope.
           </label>
 
@@ -335,7 +341,11 @@ export default function WorkflowForm({
               className="primary"
               disabled={!confirmed || busy}
             >
-              {busy ? "Starting workflow…" : attempted ? "Retry same request" : "Confirm and run"}
+              {busy
+                ? "Starting workflow…"
+                : attempted
+                  ? "Retry same request"
+                  : "Confirm and run"}
             </button>
 
             <button
@@ -348,60 +358,137 @@ export default function WorkflowForm({
           </div>
 
           {busy && (
-              <p role="status">Submitting your confirmed workflow…</p>
-            )}
+            <p role="status">
+              Submitting your confirmed workflow…
+            </p>
+          )}
         </form>
       ) : (
         <form onSubmit={prepare}>
-          <label className="form-field">
+          <label className="form-field agent-request">
             Workflow request
 
             <textarea
               required
               maxLength={2000}
-              rows={3}
+              rows={5}
               value={fields.request}
-              placeholder="Analyse the task spreadsheet and summarize overdue tasks."
+              placeholder="Describe a task for WorkspaceAgent…"
               onChange={event =>
                 update("request", event.target.value)
               }
             />
           </label>
 
-          <label className="form-field">
-            Google Sheets URL
+          <div
+            className="request-suggestions"
+            aria-label="Example requests"
+          >
+            {[
+              [
+                "Analyse tasks",
+                "Read the permitted spreadsheet and summarize overdue tasks.",
+              ],
+              [
+                "Draft an email",
+                "Propose a professional thank-you email for the permitted recipient.",
+              ],
+              [
+                "Plan a meeting",
+                "Find an available slot and propose a meeting in the permitted calendar window.",
+              ],
+            ].map(([label, prompt]) => (
+              <button
+                type="button"
+                key={label}
+                onClick={() => update("request", prompt)}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
 
-            <input
-              required
-              type="url"
-              maxLength={2048}
-              value={fields.sheetUrl}
-              placeholder="https://docs.google.com/spreadsheets/d/…/edit"
-              onChange={event =>
-                update("sheetUrl", event.target.value)
-              }
-            />
-          </label>
+          <fieldset className="scope-options agent-capabilities">
+            <legend>Allowed capabilities</legend>
 
-          <p className="fine">
-            Reads {SHEET_RANGE}, up to 50 task rows.
-            Timezone: {timezone}.
-          </p>
+            <div className="capability-grid">
+              <label
+                className="capability-option"
+                data-selected={fields.allowSheet}
+              >
+                <input
+                  type="checkbox"
+                  checked={fields.allowSheet}
+                  onChange={event =>
+                    update("allowSheet", event.target.checked)
+                  }
+                />
 
-          <fieldset className="scope-options">
-            <legend>Optional action permissions</legend>
+                <span>
+                  <strong>Google Sheets</strong>
+                  <small>Read and analyse tasks</small>
+                </span>
+              </label>
 
-            <label className="check-field">
-              <input
-                type="checkbox"
-                checked={fields.allowDraft}
-                onChange={event =>
-                  update("allowDraft", event.target.checked)
-                }
-              />
+              <label
+                className="capability-option"
+                data-selected={fields.allowDraft}
+              >
+                <input
+                  type="checkbox"
+                  checked={fields.allowDraft}
+                  onChange={event =>
+                    update("allowDraft", event.target.checked)
+                  }
+                />
 
-              Allow Gmail draft proposal
-            </label>
+                <span>
+                  <strong>Gmail</strong>
+                  <small>Propose an email draft</small>
+                </span>
+              </label>
+
+              <label
+                className="capability-option"
+                data-selected={fields.allowEvent}
+              >
+                <input
+                  type="checkbox"
+                  checked={fields.allowEvent}
+                  onChange={event =>
+                    update("allowEvent", event.target.checked)
+                  }
+                />
+
+                <span>
+                  <strong>Google Calendar</strong>
+                  <small>Check and propose a slot</small>
+                </span>
+              </label>
+            </div>
+
+            {fields.allowSheet && (
+              <>
+                <label className="form-field">
+                  Google Sheets URL
+
+                  <input
+                    required
+                    type="url"
+                    maxLength={2048}
+                    value={fields.sheetUrl}
+                    placeholder="https://docs.google.com/spreadsheets/d/…/edit"
+                    onChange={event =>
+                      update("sheetUrl", event.target.value)
+                    }
+                  />
+                </label>
+
+                <p className="fine">
+                  Reads {SHEET_RANGE}, up to 50 task rows.
+                </p>
+              </>
+            )}
 
             {fields.allowDraft && (
               <label className="form-field">
@@ -418,19 +505,6 @@ export default function WorkflowForm({
                 />
               </label>
             )}
-
-            <label className="check-field">
-              <input
-                type="checkbox"
-                checked={fields.allowEvent}
-                onChange={event =>
-                  update("allowEvent", event.target.checked)
-                }
-              />
-
-              Allow Calendar availability check
-              and event proposal
-            </label>
 
             {fields.allowEvent && (
               <div className="calendar-fields">
@@ -479,9 +553,15 @@ export default function WorkflowForm({
             )}
           </fieldset>
 
-          <button type="submit" className="primary">
-            Review permissions
-          </button>
+          <div className="composer-footer">
+            <p className="fine">
+              External writes require separate human approval.
+            </p>
+
+            <button type="submit" className="primary">
+              Review permissions
+            </button>
+          </div>
         </form>
       )}
     </section>

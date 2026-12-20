@@ -26,7 +26,7 @@ export interface WorkflowRequest {
   request_id: string;
   request: string;
   confirmed: boolean;
-  sheet_url: string;
+  sheet_url: string | null;
   allow_draft: boolean;
   allow_event: boolean;
   recipient?: string;
