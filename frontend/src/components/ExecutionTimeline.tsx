@@ -143,6 +143,17 @@ export default function ExecutionTimeline({
     (a, b) => a.id - b.id,
   );
 
+    const latestToolEvent = events.filter(event =>
+    event.event === "TOOL_REQUESTED" ||
+    event.event === "TOOL_RESULT",
+  ).at(-1);
+
+  const activeTool =
+    workflow.status === "RUNNING" &&
+    latestToolEvent?.event === "TOOL_REQUESTED"
+      ? latestToolEvent.tool_name
+      : null;
+
   const visible =
     filter === "all"
       ? events
@@ -160,6 +171,14 @@ export default function ExecutionTimeline({
         {workflow.result?.model_calls ?? "Not recorded"}
         {" · "}Recorded tool results: {steps.length}
       </p>
+
+            {workflow.status === "RUNNING" && (
+        <p className="notice" role="status">
+          {activeTool
+            ? `Tool requested: ${activeTool}. Awaiting result…`
+            : "Workflow running. Waiting for the next recorded step…"}
+        </p>
+      )}
 
       {steps.length === 0 ? (
         <p>No saved tool results are available.</p>

@@ -23,6 +23,7 @@ import type {
 } from "../types";
 
 const PAGE_SIZE = 20;
+const POLL_INTERVAL_MS = 1500;
 
 type LoadResult<T> =
   | { key: string; data: T; error?: never }
@@ -219,31 +220,61 @@ export default function WorkflowDashboard({
 
   }, [offset, historyKey, onAuthFailure]);
 
-  useEffect(() => {
+    useEffect(() => {
     if (!selectedId) return;
 
+    const workflowId = selectedId;
     const controller = new AbortController();
+    let timer: number | undefined;
 
-    getWorkflow(selectedId, controller.signal)
-      .then(data => {
-        if (!controller.signal.aborted) {
-          setDetail(
-            data.id === selectedId &&
-              data.actions.every(
-                action => action.workflow_id === selectedId,
-              )
-              ? {
-                  key: detailKey,
-                  data,
-                }
-              : {
-                  key: detailKey,
-                  error: "Unexpected workflow response.",
-                },
-          );
+    async function load() {
+      try {
+        const data = await getWorkflow(
+          workflowId,
+          controller.signal,
+        );
+
+        if (controller.signal.aborted) return;
+
+        if (
+          data.id !== workflowId ||
+          data.actions.some(
+            action => action.workflow_id !== workflowId,
+          )
+        ) {
+          setDetail({
+            key: detailKey,
+            error: "Unexpected workflow response.",
+          });
+          return;
         }
-      })
-      .catch((error: unknown) => {
+
+        setDetail({
+          key: detailKey,
+          data,
+        });
+
+        setHistory(previous =>
+          previous?.key === historyKey && previous.data
+            ? {
+                key: historyKey,
+                data: previous.data.map(row =>
+                  row.id === data.id
+                    ? {
+                        ...row,
+                        status: data.status,
+                        updated_at: data.updated_at,
+                      }
+                    : row,
+                ),
+              }
+            : previous,
+        );
+
+        if (data.status === "RUNNING") {
+          timer = window.setTimeout(load, POLL_INTERVAL_MS);
+        }
+      } catch (error: unknown) {
         if (controller.signal.aborted) return;
 
         if (
@@ -256,13 +287,23 @@ export default function WorkflowDashboard({
 
         setDetail({
           key: detailKey,
-          error: errorMessage(error),
+          error:
+            errorMessage(error) +
+            " Live updates paused. Use Refresh to resume.",
         });
-      });
+      }
+    }
 
-    return () => controller.abort();
+    void load();
 
-  }, [selectedId, detailKey, onAuthFailure]);
+    return () => {
+      controller.abort();
+
+      if (timer !== undefined) {
+        window.clearTimeout(timer);
+      }
+    };
+  }, [selectedId, detailKey, historyKey, onAuthFailure]);
 
   function refresh() {
     setRevision(value => value + 1);
