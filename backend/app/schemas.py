@@ -118,7 +118,11 @@ class WorkflowRequest(StrictModel):
     request: str = Field(min_length=1, max_length=2000)
     confirmed: StrictBool
 
-    sheet_url: str = Field(min_length=1, max_length=2048)
+    sheet_url: str | None = Field(
+        default=None,
+        min_length=1,
+        max_length=2048,
+    )
 
     allow_draft: StrictBool = False
     allow_event: StrictBool = False
@@ -143,7 +147,13 @@ class WorkflowRequest(StrictModel):
 
     @field_validator("sheet_url")
     @classmethod
-    def validate_sheet_url(cls, value: str) -> str:
+    def validate_sheet_url(
+        cls,
+        value: str | None,
+    ) -> str | None:
+        if value is None:
+            return None
+
         try:
             parse_sheet_url(value)
         except GoogleAPIError:
@@ -158,6 +168,15 @@ class WorkflowRequest(StrictModel):
         if not self.confirmed:
             raise ValueError(
                 "Confirm the workflow scope before starting"
+            )
+
+        if (
+            self.sheet_url is None
+            and not self.allow_draft
+            and not self.allow_event
+        ):
+            raise ValueError(
+                "Select at least one workspace capability"
             )
 
         if self.allow_draft != (self.recipient is not None):
