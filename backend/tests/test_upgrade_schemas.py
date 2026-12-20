@@ -47,11 +47,14 @@ def test_add_task_arguments():
 
 
 def test_add_task_payload():
-    result = AddTaskPayload.model_validate({
-        **TASK,
-        "sheet_id": "demo_sheet",
-        "status": "Pending",
-    })
+    result = AddTaskPayload.model_validate(
+        {
+            **TASK,
+            "sheet_id": "demo_sheet",
+            "row_number": 2,
+            "status": "Pending",
+        }
+    )
 
     assert result.status == "Pending"
 

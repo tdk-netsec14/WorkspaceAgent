@@ -1,6 +1,10 @@
 from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Literal
+from app.schemas import (
+    AddTaskArguments,
+    UpdateTaskStatusArguments,
+)
 
 from app.schemas import (
     DraftArguments,
@@ -56,6 +60,25 @@ REGISTRY = MappingProxyType(
             EventArguments,
             "proposal",
             ("check_availability",),
+        ),
+        "propose_add_task": ToolSpec(
+            "Propose adding one new task to the confirmed "
+            "spreadsheet. Requires task name, owner and due "
+            "date in YYYY-MM-DD format. The initial status "
+            "is Pending. Requires human approval.",
+            AddTaskArguments,
+            "proposal",
+            ("read_sheet",),
+        ),
+        "propose_update_task_status": ToolSpec(
+            "Propose changing the status of one existing "
+            "task in the confirmed spreadsheet. Identify "
+            "the task by its exact name. Valid statuses are "
+            "Pending, In progress and Completed. "
+            "Requires human approval.",
+            UpdateTaskStatusArguments,
+            "proposal",
+            ("read_sheet",),
         ),
     }
 )

@@ -1,5 +1,5 @@
 import json
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from datetime import datetime, timedelta, timezone
 from uuid import UUID
 from zoneinfo import ZoneInfo
@@ -16,6 +16,11 @@ from app.schemas import (
     EventPayload,
     StrictModel,
     UTCDateTime,
+)
+from app.schemas import (
+    ActionPayload,
+    AddTaskPayload,
+    UpdateTaskStatusPayload,
 )
 from app.security.manifest import ActionManifest
 from app.tools import calendar, sheets
@@ -46,7 +51,7 @@ class ToolContext:
 @dataclass(frozen=True)
 class ToolResult:
     result: dict
-    proposal: DraftPayload | EventPayload | None = field(
+    proposal: ActionPayload | None = field(
         default=None,
         repr=False,
     )
@@ -174,7 +179,7 @@ def validate_action_scope(
     manifest: ActionManifest,
     kind: str,
     payload: dict,
-) -> DraftPayload | EventPayload:
+) -> ActionPayload:
     try:
         if kind == "GMAIL_DRAFT":
             if "propose_draft" not in manifest.allowed_tools:
@@ -206,6 +211,34 @@ def validate_action_scope(
             )
 
             return event
+
+        if kind == "SHEET_ADD_TASK":
+            if "propose_add_task" not in manifest.allowed_tools:
+                raise PolicyDenied("ACTION_NOT_ALLOWED")
+
+            addition = AddTaskPayload.model_validate(payload)
+
+            if (
+                addition.sheet_id != manifest.sheet_id
+                or manifest.sheet_range != sheets.SHEET_RANGE
+            ):
+                raise PolicyDenied("SHEET_OUT_OF_SCOPE")
+
+            return addition
+
+        if kind == "SHEET_UPDATE_STATUS":
+            if "propose_update_task_status" not in manifest.allowed_tools:
+                raise PolicyDenied("ACTION_NOT_ALLOWED")
+
+            modification = UpdateTaskStatusPayload.model_validate(payload)
+
+            if (
+                modification.sheet_id != manifest.sheet_id
+                or manifest.sheet_range != sheets.SHEET_RANGE
+            ):
+                raise PolicyDenied("SHEET_OUT_OF_SCOPE")
+
+            return modification
 
         raise PolicyDenied("ACTION_NOT_ALLOWED")
 
@@ -344,6 +377,71 @@ def _run_tool(
             },
             "data_is_untrusted": True,
         })
+
+    if name == "propose_add_task":
+        if context.tasks is None:
+            raise PolicyDenied("PREREQUISITE_MISSING")
+
+        if len(context.tasks) >= 50:
+            raise PolicyDenied("SHEET_FULL")
+
+        if sheets.matching_tasks(
+            context.tasks,
+            args.task,
+        ):
+            raise PolicyDenied("TASK_ALREADY_EXISTS")
+
+        payload = validate_action_scope(
+            manifest,
+            "SHEET_ADD_TASK",
+            {
+                **args.model_dump(mode="json"),
+                "sheet_id": manifest.sheet_id,
+                "row_number": len(context.tasks) + 2,
+                "status": "Pending",
+            },
+        )
+
+        return ToolResult(
+            {"status": "PROPOSAL_READY"},
+            payload,
+        )
+
+    if name == "propose_update_task_status":
+        if context.tasks is None:
+            raise PolicyDenied("PREREQUISITE_MISSING")
+
+        matches = sheets.matching_tasks(
+            context.tasks,
+            args.task,
+        )
+
+        if not matches:
+            raise PolicyDenied("TASK_NOT_FOUND")
+
+        if len(matches) != 1:
+            raise PolicyDenied("TASK_AMBIGUOUS")
+
+        row_number, previous = matches[0]
+
+        if previous.status == args.new_status:
+            raise PolicyDenied("TASK_STATUS_UNCHANGED")
+
+        payload = validate_action_scope(
+            manifest,
+            "SHEET_UPDATE_STATUS",
+            {
+                "sheet_id": manifest.sheet_id,
+                "row_number": row_number,
+                "previous": asdict(previous),
+                "new_status": args.new_status,
+            },
+        )
+
+        return ToolResult(
+            {"status": "PROPOSAL_READY"},
+            payload,
+        )
 
     if name == "propose_draft":
         payload = validate_action_scope(

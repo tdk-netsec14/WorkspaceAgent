@@ -2045,3 +2045,363 @@ def test_calendar_listing_indirect_injection(
 
     provider.assert_called_once()
     case.event.assert_not_called()
+
+
+@pytest.fixture
+def sheet_write_case(
+    case,
+    postgres_sessions,
+    monkeypatch,
+):
+    with postgres_sessions.begin() as db:
+        db.execute(
+            update(Integration)
+            .where(Integration.user_id == case.owner)
+            .values(
+                granted_scopes=[
+                    *google.GOOGLE_SCOPES,
+                    google.SHEET_WRITE_SCOPE,
+                ]
+            )
+        )
+
+    task = sheets.TaskRow(
+        task="API testing",
+        owner="Developer",
+        status="Pending",
+        due_date=datetime.fromisoformat("2030-01-15").date(),
+    )
+
+    case.read.return_value = [task]
+
+    writer = MagicMock(
+        return_value="Tasks!A3:D3",
+    )
+
+    monkeypatch.setattr(
+        sheets,
+        "write_task",
+        writer,
+    )
+
+    case.writer = writer
+    case.task = task
+
+    return case
+
+
+def propose_sheet_addition(case):
+    case.body.update(
+        request="Add the security testing task.",
+        allow_add_task=True,
+    )
+
+    case.model.side_effect = [
+        call("read_sheet"),
+        call(
+            "propose_add_task",
+            {
+                "task": "Security testing",
+                "owner": "Developer",
+                "due_date": "2030-01-20",
+            },
+        ),
+        final(),
+    ]
+
+    saved = create(case)
+    assert saved["actions"], saved["result"]
+    return saved["actions"][0]
+
+
+def propose_sheet_update(case):
+    case.body.update(
+        request="Mark API testing completed.",
+        allow_update_task_status=True,
+    )
+
+    case.model.side_effect = [
+        call("read_sheet"),
+        call(
+            "propose_update_task_status",
+            {
+                "task": "API testing",
+                "new_status": "Completed",
+            },
+        ),
+        final(),
+    ]
+
+    saved = create(case)
+
+    assert saved["actions"], saved["result"]
+
+    return saved["actions"][0]
+
+
+def test_sheet_write_add_approval_once(sheet_write_case):
+    case = sheet_write_case
+
+    action = propose_sheet_addition(case)
+
+    assert action["kind"] == "SHEET_ADD_TASK"
+    assert action["status"] == "PENDING"
+    assert action["payload"]["row_number"] == 3
+    assert action["payload"]["status"] == "Pending"
+
+    case.writer.assert_not_called()
+
+    response = decide(case, action)
+
+    assert response.status_code == 200
+    assert response.json()["status"] == "SUCCEEDED"
+
+    case.writer.assert_called_once()
+
+    assert decide(case, action).status_code == 409
+
+    case.writer.assert_called_once()
+
+
+def test_sheet_write_status_update(sheet_write_case):
+    case = sheet_write_case
+
+    action = propose_sheet_update(case)
+
+    assert action["kind"] == "SHEET_UPDATE_STATUS"
+    assert action["payload"]["row_number"] == 2
+
+    assert action["payload"]["previous"]["status"] == "Pending"
+
+    case.writer.assert_not_called()
+
+    case.writer.return_value = "Tasks!C2"
+
+    response = decide(case, action)
+
+    assert response.json()["status"] == "SUCCEEDED"
+
+    args = case.writer.call_args.args
+
+    assert args[4].status == "Completed"
+    assert args[5].status == "Pending"
+
+    case.writer.assert_called_once()
+
+
+def test_sheet_write_rejection(sheet_write_case):
+    case = sheet_write_case
+
+    action = propose_sheet_update(case)
+
+    response = decide(
+        case,
+        action,
+        operation="reject",
+    )
+
+    assert response.status_code == 200
+    assert response.json()["status"] == "REJECTED"
+
+    case.writer.assert_not_called()
+
+
+def test_sheet_write_without_permission(sheet_write_case):
+    case = sheet_write_case
+
+    case.model.side_effect = [
+        call(
+            "propose_add_task",
+            {
+                "task": "Unauthorized task",
+                "owner": "Developer",
+                "due_date": "2030-01-20",
+            },
+        ),
+        final(),
+    ]
+
+    saved = create(case)
+
+    assert saved["actions"] == []
+
+    assert saved["result"]["steps"][0]["reason_code"] == "TOOL_NOT_ALLOWED"
+
+    case.writer.assert_not_called()
+
+
+def test_sheet_write_ambiguous_task(sheet_write_case):
+    case = sheet_write_case
+
+    case.read.return_value = [
+        case.task,
+        case.task,
+    ]
+
+    case.body["allow_update_task_status"] = True
+
+    case.model.side_effect = [
+        call("read_sheet"),
+        call(
+            "propose_update_task_status",
+            {
+                "task": "API testing",
+                "new_status": "Completed",
+            },
+        ),
+        final(),
+    ]
+
+    saved = create(case)
+
+    assert saved["actions"] == []
+
+    assert saved["result"]["steps"][-1]["reason_code"] == "TASK_AMBIGUOUS"
+
+    case.writer.assert_not_called()
+
+
+def test_sheet_write_stale_target(sheet_write_case):
+    case = sheet_write_case
+
+    action = propose_sheet_addition(case)
+
+    case.writer.side_effect = google.GoogleAPIError("SHEET_STALE")
+
+    response = decide(case, action)
+
+    assert response.status_code == 200
+    assert response.json()["status"] == "STALE"
+
+    assert decide(case, action).status_code == 409
+
+    case.writer.assert_called_once()
+
+
+def test_sheet_write_unknown_blocks_other_action(
+    sheet_write_case,
+):
+    case = sheet_write_case
+
+    case.body.update(
+        request="Add a task and update API testing.",
+        allow_add_task=True,
+        allow_update_task_status=True,
+    )
+
+    case.model.side_effect = [
+        call("read_sheet"),
+        call(
+            "propose_add_task",
+            {
+                "task": "Security testing",
+                "owner": "Developer",
+                "due_date": "2030-01-20",
+            },
+        ),
+        call(
+            "propose_update_task_status",
+            {
+                "task": "API testing",
+                "new_status": "Completed",
+            },
+        ),
+        final(),
+    ]
+
+    saved = create(case)
+
+    actions = {action["kind"]: action for action in saved["actions"]}
+
+    addition = actions["SHEET_ADD_TASK"]
+    modification = actions["SHEET_UPDATE_STATUS"]
+
+    case.writer.side_effect = google.GoogleAPIError("GOOGLE_WRITE_UNKNOWN")
+
+    assert decide(case, addition).json()["status"] == "UNKNOWN"
+
+    response = decide(case, modification)
+
+    assert response.status_code == 409
+
+    assert response.json() == {
+        "detail": "UNRESOLVED_ACTION",
+    }
+
+    case.writer.assert_called_once()
+
+
+def test_sheet_write_revoked_scope(
+    sheet_write_case,
+    postgres_sessions,
+):
+    case = sheet_write_case
+
+    action = propose_sheet_addition(case)
+
+    with postgres_sessions.begin() as db:
+        db.execute(
+            update(Integration)
+            .where(Integration.user_id == case.owner)
+            .values(granted_scopes=list(google.GOOGLE_SCOPES))
+        )
+
+    response = decide(case, action)
+
+    assert response.status_code == 409
+    assert response.json()["detail"] == "MISSING_GOOGLE_SCOPES"
+
+    case.writer.assert_not_called()
+
+
+def test_sheet_write_hash_tampering(sheet_write_case):
+    case = sheet_write_case
+
+    action = propose_sheet_addition(case)
+
+    response = post(
+        case,
+        f'/api/actions/{action["id"]}/approve',
+        {"payload_hash": "0" * 64},
+    )
+
+    assert response.status_code == 409
+
+    case.writer.assert_not_called()
+
+
+def test_sheet_write_full_spreadsheet(sheet_write_case):
+    case = sheet_write_case
+
+    case.read.return_value = [
+        sheets.TaskRow(
+            task=f"Task {index}",
+            owner="Developer",
+            status="Pending",
+            due_date=case.task.due_date,
+        )
+        for index in range(50)
+    ]
+
+    case.body["allow_add_task"] = True
+
+    case.model.side_effect = [
+        call("read_sheet"),
+        call(
+            "propose_add_task",
+            {
+                "task": "Extra task",
+                "owner": "Developer",
+                "due_date": "2030-01-20",
+            },
+        ),
+        final(),
+    ]
+
+    saved = create(case)
+
+    assert saved["actions"] == []
+
+    assert saved["result"]["steps"][-1]["reason_code"] == "SHEET_FULL"
+
+    case.writer.assert_not_called()

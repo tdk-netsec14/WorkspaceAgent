@@ -2,7 +2,7 @@ from app.security.audit import record_event
 import hashlib
 import json
 from contextlib import contextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from uuid import UUID, uuid4
 
@@ -28,6 +28,11 @@ from app.schemas import (
     EventPayload,
     ManualReconciliationRequest,
 )
+from app.schemas import (
+    ActionPayload,
+    AddTaskPayload,
+    UpdateTaskStatusPayload,
+)
 from app.security.manifest import ActionManifest
 from app.security.policy import (
     PolicyDenied,
@@ -35,12 +40,15 @@ from app.security.policy import (
     ToolResult,
     validate_action_scope,
 )
-from app.tools import calendar, gmail
+from app.tools import calendar, gmail, sheets
 from app.tools.google import GoogleAPIError, has_google_scopes
 
 APPROVAL_TTL = timedelta(minutes=15)
 WRITABLE_WORKFLOW_STATES = {"COMPLETED", "PARTIAL"}
-
+SHEET_ACTION_KINDS = {
+    "SHEET_ADD_TASK",
+    "SHEET_UPDATE_STATUS",
+}
 
 class ApprovalError(Exception):
     def __init__(self, code: str, status_code: int = 409):
@@ -242,6 +250,15 @@ def stage_action(
     elif isinstance(proposal, EventPayload):
         kind, tool = "CALENDAR_EVENT", "propose_event"
 
+    elif isinstance(proposal, AddTaskPayload):
+        kind, tool = "SHEET_ADD_TASK", "propose_add_task"
+
+    elif isinstance(proposal, UpdateTaskStatusPayload):
+        kind, tool = (
+            "SHEET_UPDATE_STATUS",
+            "propose_update_task_status",
+        )
+
     else:
         raise ApprovalError("INVALID_PROPOSAL")
 
@@ -401,11 +418,17 @@ def _record_decision(
         if executing is not None:
             raise ApprovalError("ACTION_IN_PROGRESS")
 
+        kind_filter = (
+            Action.kind.in_(SHEET_ACTION_KINDS)
+            if action.kind in SHEET_ACTION_KINDS
+            else Action.kind == action.kind
+        )
+
         unresolved = db.scalar(
             select(Action.id)
             .where(
                 Action.owner_id == auth.user_id,
-                Action.kind == action.kind,
+                kind_filter,
                 Action.status == "UNKNOWN",
                 Action.reconciled_at.is_(None),
             )
@@ -577,6 +600,8 @@ DEFINITE_WRITE_FAILURES = frozenset(
         "GOOGLE_REFRESH_FAILED",
         "INVALID_REFRESH_RESPONSE",
         "CREDENTIAL_STORE_UNAVAILABLE",
+        "MISSING_GOOGLE_SCOPES",
+        "SHEET_PRECHECK_FAILED",
     }
 )
 
@@ -624,7 +649,7 @@ def _execute(
                 payload.body,
             )
 
-        else:
+        elif isinstance(payload, EventPayload):
             provider_id = calendar.create_event(
                 claim.owner_id,
                 claim.generation,
@@ -635,13 +660,73 @@ def _execute(
                 payload.timezone,
             )
 
-    except GoogleAPIError as exc:
-        if str(exc) in DEFINITE_WRITE_FAILURES:
+        elif isinstance(payload, AddTaskPayload):
+            task = sheets.TaskRow(
+                task=payload.task,
+                owner=payload.owner,
+                status=payload.status,
+                due_date=payload.due_date,
+            )
+
+            provider_id = sheets.write_task(
+                claim.owner_id,
+                claim.generation,
+                payload.sheet_id,
+                payload.row_number,
+                task,
+                None,
+                before_write=lambda: _verify_claim(
+                    auth,
+                    claim,
+                ),
+            )
+
+        elif isinstance(payload, UpdateTaskStatusPayload):
+            previous = sheets.TaskRow(
+                task=payload.previous.task,
+                owner=payload.previous.owner,
+                status=payload.previous.status,
+                due_date=payload.previous.due_date,
+            )
+
+            updated = replace(
+                previous,
+                status=payload.new_status,
+            )
+
+            provider_id = sheets.write_task(
+                claim.owner_id,
+                claim.generation,
+                payload.sheet_id,
+                payload.row_number,
+                updated,
+                previous,
+                before_write=lambda: _verify_claim(
+                    auth,
+                    claim,
+                ),
+            )
+
+        else:
             return _finish(
                 claim,
                 "FAILED",
-                str(exc),
+                "INVALID_PROPOSAL",
             )
+
+    except ApprovalError as exc:
+        return _finish(claim, "STALE", exc.code)
+
+    except GoogleAPIError as exc:
+        if str(exc) == "SHEET_STALE":
+            return _finish(
+                claim,
+                "STALE",
+                "SHEET_STALE",
+            )
+
+        if str(exc) in DEFINITE_WRITE_FAILURES:
+            return _finish(claim, "FAILED", str(exc))
 
         return _finish(
             claim,
@@ -657,23 +742,20 @@ def _execute(
         )
 
     if (
-        not isinstance(provider_id, str)
-        or not 1 <= len(provider_id) <= 255
-        or not provider_id.isprintable()
-        or not provider_id.strip()
-        or (isinstance(payload, EventPayload) and provider_id != claim.action_id.hex)
-    ):
+    not isinstance(provider_id, str)
+    or not provider_id.strip()
+):
         return _finish(
-            claim,
-            "UNKNOWN",
-            "GOOGLE_WRITE_UNKNOWN",
-        )
+        claim,
+        "UNKNOWN",
+        "GOOGLE_WRITE_UNKNOWN",
+    )
 
     return _finish(
         claim,
         "SUCCEEDED",
         provider_id=provider_id,
-    )
+)
 
 
 def approve_action(

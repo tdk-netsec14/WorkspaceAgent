@@ -364,6 +364,7 @@ class RescheduleEventArguments(StrictModel):
 
 class AddTaskPayload(AddTaskArguments):
     sheet_id: SpreadsheetId
+    row_number: Annotated[StrictInt, Field(ge=2, le=51)]
     status: Literal["Pending"]
 
 
@@ -418,6 +419,7 @@ class RescheduleEventPayload(RescheduleEventArguments):
             )
 
         return self
+
 
 class ApprovalRequest(StrictModel):
     payload_hash: str = Field(
@@ -490,3 +492,5 @@ class WorkflowDetail(WorkflowSummary):
 class ApprovalInboxItem(BaseModel):
     action: ActionView
     workflow: WorkflowSummary
+
+ActionPayload = DraftPayload | EventPayload | AddTaskPayload | UpdateTaskStatusPayload

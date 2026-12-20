@@ -31,6 +31,14 @@ A PENDING action is a proposal awaiting human approval, not an executed action.
 Never claim a draft or event was created before approval.
 Do not ask for credentials or approval codes.
 When finished, briefly report actual tool results, proposed actions and limitations.
+
+For spreadsheet writes, call read_sheet before proposing a modification.
+Use propose_add_task only when the user requests a new task.
+New tasks always start with Pending status.
+Use propose_update_task_status only for an existing task identified by name.
+Do not guess missing task names, owners or deadlines.
+Each tool can propose at most one action per workflow.
+Do not claim that a spreadsheet has been modified when an action is pending.
 """
 
 
