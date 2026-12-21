@@ -1,3 +1,4 @@
+import PageFilters from "./PageFilters";
 import AgentRun from "./AgentRun";
 import { useEffect, useRef, useState } from "react";
 import ApprovalInbox from "./ApprovalInbox";
@@ -30,6 +31,15 @@ import type {
 
 const PAGE_SIZE = 20;
 const POLL_INTERVAL_MS = 1500;
+
+const workflowFilters = [
+  { value: "all", label: "All statuses" },
+  { value: "RUNNING", label: "Running" },
+  { value: "COMPLETED", label: "Completed" },
+  { value: "PARTIAL", label: "Partial" },
+  { value: "FAILED", label: "Failed" },
+  { value: "INTERRUPTED", label: "Interrupted" },
+];
 
 type LoadResult<T> =
   | { key: string; data: T; error?: never }
@@ -148,6 +158,9 @@ const [templateNotice, setTemplateNotice] = useState("");
   const [selection, setSelection] =
     useState<string | null>(null);
 
+  const [historySearch, setHistorySearch] = useState("");
+  const [historyStatus, setHistoryStatus] = useState("all");
+
   const [history, setHistory] =
     useState<LoadResult<WorkflowSummary[]> | null>(null);
 
@@ -172,6 +185,19 @@ const [templateNotice, setTemplateNotice] = useState("");
   const selectedId =
   rows.find(row => row.id === selection)?.id ??
   rows[0]?.id;
+
+  const historyQuery = historySearch.trim().toLowerCase();
+
+const visibleRows = rows.filter(row =>
+  (historyStatus === "all" || row.status === historyStatus) &&
+  [row.request, row.id, row.request_id].some(
+    value => value.toLowerCase().includes(historyQuery),
+  ),
+);
+
+const selectedVisible = visibleRows.some(
+  row => row.id === selectedId,
+);
 
 const activeId = page === "history"
   ? selectedId
@@ -429,11 +455,13 @@ const historyDetail =
       busy={operationBusy}
       runOperation={runOperation}
       onRefresh={refresh}
-      onOpenHistory={() => {
-        setSelection(workspaceRun.id);
-        refreshLatest();
-        onOpenHistory();
-      }}
+     onOpenHistory={() => {
+  setSelection(workspaceRun.id);
+  setHistorySearch("");
+  setHistoryStatus("all");
+  refreshLatest();
+  onOpenHistory();
+}}
       onNewRequest={() => {
   setWorkspaceRun(null);
   setTemplateNotice("");
@@ -532,11 +560,28 @@ const historyDetail =
             >
               <h3>Workflow history</h3>
 
+              <PageFilters
+  searchLabel="Search workflows on this page"
+  placeholder="Request or workflow ID"
+  filterLabel="Workflow status"
+  search={historySearch}
+  filter={historyStatus}
+  options={workflowFilters}
+  onSearch={setHistorySearch}
+  onFilter={setHistoryStatus}
+  shown={visibleRows.length}
+  total={rows.length}
+  noun="workflows"
+  busy={operationBusy}
+/>
+
               {rows.length === 0 ? (
-                <p>No workflows on this page.</p>
-              ) : (
-                <ul className="workflow-list">
-                  {rows.map(row => (
+  <p>No workflows on this page.</p>
+) : visibleRows.length === 0 ? (
+  <p>No workflows match your filters on this page.</p>
+) : (
+  <ul className="workflow-list">
+    {visibleRows.map(row => (
                     <li key={row.id}>
                       <button
                         type="button"
@@ -567,34 +612,35 @@ const historyDetail =
                     </li>
                   ))}
                 </ul>
-              )}
-
+                )}
               <div className="pagination">
-                <button
-                  type="button"
-                  disabled={offset === 0 || operationBusy}
-                  onClick={() =>
-                    setOffset(value => value - PAGE_SIZE)
-                  }
-                >
-                  Previous
-                </button>
+  <button
+    type="button"
+    disabled={offset === 0 || operationBusy}
+    onClick={() => setOffset(value => value - PAGE_SIZE)}
+  >
+    Previous
+  </button>
 
-                <button
-                  type="button"
-                  disabled={
-                    rows.length < PAGE_SIZE || operationBusy
-                  }
-                  onClick={() =>
-                    setOffset(value => value + PAGE_SIZE)
-                  }
-                >
-                  Next
-                </button>
-              </div>
+  <span className="metadata">
+    Page {offset / PAGE_SIZE + 1}
+  </span>
+
+  <button
+    type="button"
+    disabled={
+      rows.length < PAGE_SIZE ||
+      operationBusy ||
+      offset >= 10_000
+    }
+    onClick={() => setOffset(value => value + PAGE_SIZE)}
+  >
+    Next
+  </button>
+</div>
             </nav>
 
-            {selectedId ? (
+            {selectedId && selectedVisible ? (
   !historyDetail ? (
     <p role="status">Loading workflow details…</p>
   ) : historyDetail.error ? (
@@ -611,7 +657,11 @@ const historyDetail =
     )
   )
 ) : (
-  <p>Select a workflow to view details.</p>
+  <p>
+    {rows.length > 0
+      ? "Select a matching workflow to view details."
+      : "Select a workflow to view details."}
+  </p>
 )}
           </div>
         )}
