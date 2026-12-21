@@ -7,6 +7,7 @@ import {
 } from "react";
 
 import {
+  automationTemplates,
   fieldsForTemplate,
   type AutomationTemplate,
 } from "../automationTemplates";
@@ -29,6 +30,17 @@ import {
   type WorkflowFields,
   type WorkflowReview,
 } from "../workflowInput";
+
+import { ProductIcon } from "./WorkspaceIcons";
+import "../composer.css";
+
+const promptStarters = [
+  { templateId: "task-health", label: "Find my overdue tasks" },
+  { templateId: "follow-up", label: "Draft a follow-up email" },
+  { templateId: "meeting-planner", label: "Schedule a team review" },
+  { templateId: "upcoming-meetings", label: "Show my upcoming meetings" },
+  { templateId: "add-project-task", label: "Add a task to my spreadsheet" },
+] as const;
 
 function formatManifestTime(
   value: string | null,
@@ -213,6 +225,7 @@ export default function WorkflowForm({
   const [review, setReview] =
     useState<WorkflowReview | null>(null);
 
+  const [calendarOpen, setCalendarOpen] = useState(false);
   const [confirmed, setConfirmed] = useState(false);
   const [busy, setBusy] = useState(false);
   const [attempted, setAttempted] = useState(false);
@@ -220,29 +233,48 @@ export default function WorkflowForm({
   const [error, setError] = useState("");
 
   const inFlight = useRef(false);
-  
+  const promptRef = useRef<HTMLTextAreaElement>(null);
 
-  useImperativeHandle(formRef, () => ({
-  loadTemplate(template: AutomationTemplate): TemplateLoadResult {
-    if (inFlight.current || busy || review !== null) {
-      return "blocked";
-    }
+  function loadTemplate(template: AutomationTemplate): TemplateLoadResult {
+    if (inFlight.current || busy || review !== null) return "blocked";
 
     if (fields !== initialFields && !window.confirm(
       "Replace the current request? Previously entered resource fields will be cleared.",
-    )) {
-      return "cancelled";
-    }
+    )) return "cancelled";
 
-    setFields(fieldsForTemplate(template));
+    const next = fieldsForTemplate(template);
+    setFields(next);
+    setCalendarOpen(next.allowEvent || next.allowListEvents);
     setError("");
     setConfirmed(false);
     setAttempted(false);
     setUncertain(false);
 
     return "loaded";
-  },
-}), [busy, fields, review]);
+  }
+
+  useImperativeHandle(formRef, () => ({ loadTemplate }), [busy, fields, review]);
+
+  function chooseStarter(templateId: string) {
+    const template = automationTemplates.find(item => item.id === templateId);
+    if (template && loadTemplate(template) === "loaded") {
+      promptRef.current?.focus();
+    }
+  }
+
+  function toggleCalendar() {
+    if (calendarOpen) {
+      // Removing Calendar revokes every calendar capability in the current draft.
+      setFields(previous => ({
+        ...previous,
+        allowEvent: false,
+        allowListEvents: false,
+        allowRescheduleEvent: false,
+      }));
+    }
+    setCalendarOpen(open => !open);
+    setError("");
+  }
 
   function update<K extends keyof WorkflowFields>(
   key: K,
@@ -275,6 +307,10 @@ export default function WorkflowForm({
     setError("");
 
     try {
+      if (calendarOpen && !fields.allowEvent && !fields.allowListEvents) {
+        throw new Error("Choose a Google Calendar capability, or remove Calendar from this request.");
+      }
+
       setReview(buildReview(fields, timezone));
       setConfirmed(false);
       setAttempted(false);
@@ -331,6 +367,7 @@ export default function WorkflowForm({
       onCreated(result);
 
       setFields(initialFields);
+      setCalendarOpen(false);
       setReview(null);
       setConfirmed(false);
       setAttempted(false);
@@ -364,7 +401,7 @@ export default function WorkflowForm({
 
     return (
     <section
-      className="workflow-form"
+      className={review ? "workflow-form" : "workflow-form composer-workspace"}
       aria-labelledby="new-workflow-heading"
       aria-busy={busy}
     >
@@ -377,13 +414,12 @@ export default function WorkflowForm({
 
         {!review && (
           <p>
-            Describe your task, then choose the capabilities
-            the agent may use.
+            Describe your task in plain language and choose the Google Workspace capabilities to include.
           </p>
         )}
       </div>
 
-      {error && (
+      {review && error && (
         <p className="notice" role="alert">
           {error}
         </p>
@@ -420,10 +456,6 @@ export default function WorkflowForm({
             relevant content to the configured LLM. All external writes require separate approval.
           </p>
           
-
-<p className="metadata">
-  Request ID: {review.body.request_id}
-</p>
 
           <p className="fine request-id">
             Request ID: {review.body.request_id}
@@ -479,306 +511,190 @@ export default function WorkflowForm({
           )}
         </form>
       ) : (
-        <form onSubmit={prepare}>
-          <label className="form-field agent-request">
-            Workflow request
-
+        <>
+          <form className="workspace-composer" onSubmit={prepare}>
+            <label className="shell-visually-hidden" htmlFor="workspace-prompt">
+              Workflow request
+            </label>
             <textarea
+              id="workspace-prompt"
+              ref={promptRef}
+              className="composer-prompt"
               required
               maxLength={2000}
-              rows={5}
+              rows={3}
               value={fields.request}
-              placeholder="Describe a task for WorkspaceAgent…"
-              onChange={event =>
-                update("request", event.target.value)
-              }
+              placeholder="Check my task spreadsheet for overdue work and draft a progress update…"
+              onChange={event => update("request", event.target.value)}
             />
-          </label>
 
-          <div
-            className="request-suggestions"
-            aria-label="Example requests"
-          >
-            {[
-              [
-                "Analyse tasks",
-                "Read the permitted spreadsheet and summarize overdue tasks.",
-              ],
-              [
-                "Draft an email",
-                "Propose a professional thank-you email for the permitted recipient.",
-              ],
-              [
-                "Plan a meeting",
-                "Find an available slot and propose a meeting in the permitted calendar window.",
-              ],
-            ].map(([label, prompt]) => (
-              <button
-                type="button"
-                key={label}
-                onClick={() => update("request", prompt)}
-              >
-                {label}
+            <div className="composer-capabilities" role="group" aria-label="Allowed capabilities">
+              <button type="button" className="composer-chip"
+                aria-pressed={fields.allowSheet}
+                onClick={() => update("allowSheet", !fields.allowSheet)}>
+                <ProductIcon product="sheets" size={17} />
+                Google Sheets
               </button>
-            ))}
-          </div>
-
-          <fieldset className="scope-options agent-capabilities">
-            <legend>Allowed capabilities</legend>
-
-            <div className="capability-grid">
-              <label
-                className="capability-option"
-                data-selected={fields.allowSheet}
-              >
-                <input
-                  type="checkbox"
-                  checked={fields.allowSheet}
-                  onChange={event =>
-                    update("allowSheet", event.target.checked)
-                  }
-                />
-
-                <span>
-                  <strong>Google Sheets</strong>
-                  <small>Read and analyse tasks</small>
-                </span>
-              </label>
-
-              <label
-                className="capability-option"
-                data-selected={fields.allowDraft}
-              >
-                <input
-                  type="checkbox"
-                  checked={fields.allowDraft}
-                  onChange={event =>
-                    update("allowDraft", event.target.checked)
-                  }
-                />
-
-                <span>
-                  <strong>Gmail</strong>
-                  <small>Propose an email draft</small>
-                </span>
-              </label>
-
-              <label
-                className="capability-option"
-                data-selected={fields.allowEvent}
-              >
-                
-                <input
-                  type="checkbox"
-                  checked={fields.allowEvent}
-                  onChange={event =>
-                    update("allowEvent", event.target.checked)
-                  }
-                />
-
-                <span>
-                  <strong>Google Calendar</strong>
-                  <small>Check and propose a slot</small>
-                </span>
-              </label>
-              <label
-  className="capability-option"
-  data-selected={fields.allowListEvents}
->
-  <input
-    type="checkbox"
-    checked={fields.allowListEvents}
-    onChange={event =>
-      update("allowListEvents", event.target.checked)
-    }
-  />
-
-  <span>
-    <strong>Calendar listing</strong>
-    <small>List upcoming meetings</small>
-  </span>
-</label>
+              <button type="button" className="composer-chip"
+                aria-pressed={fields.allowDraft}
+                onClick={() => update("allowDraft", !fields.allowDraft)}>
+                <ProductIcon product="gmail" size={17} />
+                Gmail
+              </button>
+              <button type="button" className="composer-chip"
+                aria-pressed={calendarOpen}
+                onClick={toggleCalendar}>
+                <ProductIcon product="calendar" size={17} />
+                Google Calendar
+              </button>
             </div>
 
-            {fields.allowSheet && (
-              <>
-                <label className="form-field">
-                  Google Sheets URL
+            {(fields.allowSheet || fields.allowDraft || calendarOpen) && (
+              <div className="composer-contexts">
+                {fields.allowSheet && (
+                  <div className="composer-context" role="group" aria-labelledby="sheets-context-title">
+                    <div className="composer-context-header">
+                      <h3 id="sheets-context-title">Google Sheets</h3>
+                      <span>Read and analyse tasks</span>
+                    </div>
+                    <label className="form-field">
+                      Google Sheets URL
+                      <input required type="url" maxLength={2048}
+                        value={fields.sheetUrl}
+                        placeholder="https://docs.google.com/spreadsheets/d/…/edit"
+                        onChange={event => update("sheetUrl", event.target.value)} />
+                    </label>
+                    <p className="fine">Reads {SHEET_RANGE}, up to 50 task rows.</p>
+                    <div className="composer-options">
+                      <label className="check-field">
+                        <input type="checkbox" checked={fields.allowAddTask}
+                          onChange={event => update("allowAddTask", event.target.checked)} />
+                        Add new tasks (approval required)
+                      </label>
+                      <label className="check-field">
+                        <input type="checkbox" checked={fields.allowUpdateTaskStatus}
+                          onChange={event => update("allowUpdateTaskStatus", event.target.checked)} />
+                        Update task statuses (approval required)
+                      </label>
+                    </div>
+                    {(fields.allowAddTask || fields.allowUpdateTaskStatus) && (
+                      <p className="fine">Spreadsheet writes require the Google Sheets write permission.</p>
+                    )}
+                  </div>
+                )}
 
-                  <input
-                    required
-                    type="url"
-                    maxLength={2048}
-                    value={fields.sheetUrl}
-                    placeholder="https://docs.google.com/spreadsheets/d/…/edit"
-                    onChange={event =>
-                      update("sheetUrl", event.target.value)
-                    }
-                  />
-                </label>
+                {fields.allowDraft && (
+                  <div className="composer-context" role="group" aria-labelledby="gmail-context-title">
+                    <div className="composer-context-header">
+                      <h3 id="gmail-context-title">Gmail</h3>
+                      <span>Draft requires approval</span>
+                    </div>
+                    <label className="form-field">
+                      Draft recipient
+                      <input required type="email" maxLength={254}
+                        value={fields.recipient}
+                        placeholder="recipient@example.com"
+                        onChange={event => update("recipient", event.target.value)} />
+                    </label>
+                  </div>
+                )}
 
-                <p className="fine">
-                  Reads {SHEET_RANGE}, up to 50 task rows.
-                </p>
-                <label className="check-field">
-  <input
-    type="checkbox"
-    checked={fields.allowAddTask}
-    onChange={event =>
-      update("allowAddTask", event.target.checked)
-    }
-  />
+                {calendarOpen && (
+                  <div className="composer-context" role="group" aria-labelledby="calendar-context-title">
+                    <div className="composer-context-header">
+                      <h3 id="calendar-context-title">Google Calendar</h3>
+                      <span>New events and reschedules require approval</span>
+                    </div>
+                    <div className="composer-options">
+                      <label className="check-field">
+                        <input type="checkbox" checked={fields.allowEvent}
+                          onChange={event => update("allowEvent", event.target.checked)} />
+                        Check availability and propose a meeting
+                      </label>
+                      <label className="check-field">
+                        <input type="checkbox" checked={fields.allowListEvents}
+                          onChange={event => update("allowListEvents", event.target.checked)} />
+                        List upcoming meetings
+                      </label>
+                    </div>
 
-  Add new tasks (approval required)
-</label>
+                    {fields.allowEvent && (
+                      <div className="composer-calendar-settings">
+                        <div className="calendar-fields">
+                          <label className="form-field">
+                            Window start ({timezone})
+                            <input type="datetime-local" required value={fields.windowStart}
+                              onChange={event => update("windowStart", event.target.value)} />
+                          </label>
+                          <label className="form-field">
+                            Window end ({timezone})
+                            <input type="datetime-local" required value={fields.windowEnd}
+                              onChange={event => update("windowEnd", event.target.value)} />
+                          </label>
+                        </div>
+                        <label className="form-field composer-duration">
+                          Event duration (minutes)
+                          <input type="number" required min={15} max={120} step={1}
+                            value={fields.duration}
+                            onChange={event => update("duration", event.target.value)} />
+                        </label>
+                      </div>
+                    )}
 
-<label className="check-field">
-  <input
-    type="checkbox"
-    checked={fields.allowUpdateTaskStatus}
-    onChange={event =>
-      update("allowUpdateTaskStatus", event.target.checked)
-    }
-  />
-
-  Update task statuses (approval required)
-</label>
-
-{(fields.allowAddTask || fields.allowUpdateTaskStatus) && (
-  <p className="fine">
-    Spreadsheet writes require the Google Sheets write permission.
-  </p>
-)}
-              </>
-            )}
-
-            {fields.allowDraft && (
-              <label className="form-field">
-                Draft recipient
-
-                <input
-                  required
-                  type="email"
-                  maxLength={254}
-                  value={fields.recipient}
-                  onChange={event =>
-                    update("recipient", event.target.value)
-                  }
-                />
-              </label>
-            )}
-
-            {fields.allowEvent && (
-              <div className="calendar-fields">
-                <label className="form-field">
-                  Window start ({timezone})
-
-                  <input
-                    type="datetime-local"
-                    required
-                    value={fields.windowStart}
-                    onChange={event =>
-                      update("windowStart", event.target.value)
-                    }
-                  />
-                </label>
-
-                <label className="form-field">
-                  Window end ({timezone})
-
-                  <input
-                    type="datetime-local"
-                    required
-                    value={fields.windowEnd}
-                    onChange={event =>
-                      update("windowEnd", event.target.value)
-                    }
-                  />
-                </label>
-
-                <label className="form-field">
-                  Event duration (minutes)
-
-                  <input
-                    type="number"
-                    required
-                    min={15}
-                    max={120}
-                    step={1}
-                    value={fields.duration}
-                    onChange={event =>
-                      update("duration", event.target.value)
-                    }
-                  />
-                </label>
+                    {fields.allowListEvents && (
+                      <div className="composer-calendar-settings">
+                        <div className="calendar-fields">
+                          <label className="form-field">
+                            Listing starts ({timezone})
+                            <input type="datetime-local" required value={fields.calendarListStart}
+                              onChange={event => update("calendarListStart", event.target.value)} />
+                          </label>
+                          <label className="form-field">
+                            Listing ends ({timezone})
+                            <input type="datetime-local" required value={fields.calendarListEnd}
+                              onChange={event => update("calendarListEnd", event.target.value)} />
+                          </label>
+                        </div>
+                        <p className="fine">Select a window of up to seven days.</p>
+                        <label className="check-field">
+                          <input type="checkbox" checked={fields.allowRescheduleEvent}
+                            onChange={event => update("allowRescheduleEvent", event.target.checked)} />
+                          Reschedule existing events (approval required)
+                        </label>
+                        {fields.allowRescheduleEvent && (
+                          <p className="fine">
+                            Both the original event and new time must be inside this window.
+                            The meeting duration cannot change.
+                          </p>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
               </div>
             )}
-            {fields.allowListEvents && (
-  <>
-    <div className="calendar-fields">
-      <label className="form-field">
-        Listing starts ({timezone})
 
-        <input
-          type="datetime-local"
-          required
-          value={fields.calendarListStart}
-          onChange={event =>
-            update("calendarListStart", event.target.value)
-          }
-        />
-      </label>
+            {error && <p className="notice composer-error" role="alert">{error}</p>}
+            <div className="composer-footer">
+              <p className="fine">External writes require separate human approval.</p>
+              <button type="submit" className="primary">
+                Review permissions <span aria-hidden="true">→</span>
+              </button>
+            </div>
+          </form>
 
-      <label className="form-field">
-        Listing ends ({timezone})
-
-        <input
-          type="datetime-local"
-          required
-          value={fields.calendarListEnd}
-          onChange={event =>
-            update("calendarListEnd", event.target.value)
-          }
-        />
-      </label>
-    </div>
-
-    <p className="fine">
-      Select a window of up to seven days.
-    </p>
-
-    <label className="check-field">
-      <input
-        type="checkbox"
-        checked={fields.allowRescheduleEvent}
-        onChange={event =>
-          update("allowRescheduleEvent", event.target.checked)
-        }
-      />
-
-      Reschedule existing events (approval required)
-    </label>
-
-    {fields.allowRescheduleEvent && (
-      <p className="fine">
-        Both the original event and new time must be inside
-        this window. The meeting duration cannot change.
-      </p>
-    )}
-  </>
-)}
-          </fieldset>
-
-          <div className="composer-footer">
-            <p className="fine">
-              External writes require separate human approval.
-            </p>
-
-            <button type="submit" className="primary">
-              Review permissions
-            </button>
+          <div className="composer-examples" aria-label="Example requests">
+            <p>Try an example</p>
+            <div className="request-suggestions">
+              {promptStarters.map(starter => (
+                <button type="button" key={starter.templateId}
+                  onClick={() => chooseStarter(starter.templateId)}>
+                  {starter.label}
+                </button>
+              ))}
+            </div>
           </div>
-        </form>
+        </>
       )}
     </section>
   );
