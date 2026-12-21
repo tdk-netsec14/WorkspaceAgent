@@ -32,6 +32,8 @@ import {
 } from "../workflowInput";
 
 import { ProductIcon } from "./WorkspaceIcons";
+import { spreadsheetLink, zonedTime } from "../presentation";
+import "../conversation.css";
 import "../composer.css";
 
 const promptStarters = [
@@ -42,139 +44,90 @@ const promptStarters = [
   { templateId: "add-project-task", label: "Add a task to my spreadsheet" },
 ] as const;
 
-function formatManifestTime(
-  value: string | null,
-  timezone: string,
-): string {
-  if (!value) return "Not permitted";
-
-  return new Date(value).toLocaleString("en-IN", {
-    dateStyle: "medium",
-    timeStyle: "short",
-    timeZone: timezone,
-  });
-}
 export function ManifestScope({
-  manifest,
+  manifest, requestId,
 }: {
   manifest: ActionManifest;
+  requestId?: string;
 }) {
-  const canCreateEvent =
-    manifest.allowed_tools.includes("propose_event");
-
-  const canListEvents =
-    manifest.allowed_tools.includes("list_events");
-
-  const sheetWrites = [
-    manifest.allowed_tools.includes("propose_add_task")
-      ? "Add tasks"
-      : null,
-
-    manifest.allowed_tools.includes("propose_update_task_status")
-      ? "Update task statuses"
-      : null,
-  ].filter(Boolean);
+  const tools = manifest.allowed_tools;
+  const canCreate = tools.includes("propose_event");
+  const canList = tools.includes("list_events");
+  const time = (value: string | null | undefined) =>
+    value ? zonedTime(value, manifest.timezone) : "Not permitted";
 
   return (
-    <>
-      <dl className="scope-fields">
-        <dt>Spreadsheet ID</dt>
-        <dd>{manifest.sheet_id ?? "Not permitted"}</dd>
-
-        <dt>Read range</dt>
-        <dd>{manifest.sheet_range ?? "Not permitted"}</dd>
-
-        {manifest.sheet_id && (
-          <>
-            <dt>Spreadsheet writes</dt>
-            <dd>
-              {sheetWrites.join(", ") || "Not permitted"}
-            </dd>
-          </>
-        )}
-
-        <dt>Draft recipient</dt>
-        <dd>{manifest.recipient ?? "Not permitted"}</dd>
-
-        <dt>Calendar</dt>
-        <dd>{manifest.calendar_id ?? "Not permitted"}</dd>
-
-        <dt>Timezone</dt>
-        <dd>{manifest.timezone}</dd>
-
-        {canCreateEvent && (
-          <>
-            <dt>Window start</dt>
-            <dd>
-              {formatManifestTime(
-                manifest.window_start,
-                manifest.timezone,
+    <div className="permission-scope">
+      {manifest.sheet_id && (
+        <div className="permission-service">
+          <h4><ProductIcon product="sheets" /> Google Sheets</h4>
+          <a href={spreadsheetLink(manifest.sheet_id)} target="_blank" rel="noopener noreferrer">
+            Open selected spreadsheet
+          </a>
+          <p>Range: {manifest.sheet_range ?? "Not permitted"}</p>
+          <ul className="permission-list">
+            {tools.includes("read_sheet") && <li>Read spreadsheet</li>}
+            {tools.includes("analyse_tasks") && <li>Analyse tasks</li>}
+            {tools.includes("propose_add_task") && <li>Propose new tasks (approval required)</li>}
+            {tools.includes("propose_update_task_status") && <li>Propose task status changes (approval required)</li>}
+          </ul>
+        </div>
+      )}
+      {manifest.recipient && (
+        <div className="permission-service">
+          <h4><ProductIcon product="gmail" /> Gmail</h4>
+          <p>Draft recipient: <strong>{manifest.recipient}</strong></p>
+          {tools.includes("propose_draft") && <p>Propose a draft (approval required; never send).</p>}
+        </div>
+      )}
+      {manifest.calendar_id && (
+        <div className="permission-service">
+          <h4><ProductIcon product="calendar" /> Google Calendar</h4>
+          <p>Calendar: {manifest.calendar_id === "primary" ? "Primary calendar" : manifest.calendar_id}</p>
+          <p>Timezone: {manifest.timezone}</p>
+          {(tools.includes("check_availability") || canCreate) && (
+            <>
+              <p><strong>{canCreate ? "Check availability and propose a meeting" : "Check availability"}</strong></p>
+              <dl className="scope-fields permission-dates">
+                <dt>From</dt><dd>{time(manifest.window_start)}</dd>
+                <dt>Until</dt><dd>{time(manifest.window_end)}</dd>
+                <dt>Duration</dt><dd>{manifest.duration_minutes} minutes</dd>
+              </dl>
+              {canCreate && <p className="fine">Creating an event requires approval.</p>}
+            </>
+          )}
+          {canList && (
+            <>
+              <p><strong>List meetings</strong></p>
+              <dl className="scope-fields permission-dates">
+                <dt>From</dt><dd>{time(manifest.calendar_list_start)}</dd>
+                <dt>Until</dt><dd>{time(manifest.calendar_list_end)}</dd>
+              </dl>
+              {tools.includes("propose_reschedule_event") && (
+                <p>Propose rescheduling within this window (approval required; duration unchanged).</p>
               )}
-              <span className="metadata action-local-time">
-                UTC: {manifest.window_start}
-              </span>
-            </dd>
-
-            <dt>Window end</dt>
-            <dd>
-              {formatManifestTime(
-                manifest.window_end,
-                manifest.timezone,
-              )}
-              <span className="metadata action-local-time">
-                UTC: {manifest.window_end}
-              </span>
-            </dd>
-
-            <dt>Event duration</dt>
-            <dd>{manifest.duration_minutes} minutes</dd>
-          </>
-        )}
-
-        {canListEvents && (
-          <>
-            <dt>Calendar listing start</dt>
-            <dd>
-              {formatManifestTime(
-                manifest.calendar_list_start ?? null,
-                manifest.timezone,
-              )}
-              <span className="metadata action-local-time">
-                UTC: {manifest.calendar_list_start}
-              </span>
-            </dd>
-
-            <dt>Calendar listing end</dt>
-            <dd>
-              {formatManifestTime(
-                manifest.calendar_list_end ?? null,
-                manifest.timezone,
-              )}
-              <span className="metadata action-local-time">
-                UTC: {manifest.calendar_list_end}
-              </span>
-            </dd>
-
-            <dt>Rescheduling</dt>
-            <dd>
-              {manifest.allowed_tools.includes(
-                "propose_reschedule_event",
-              )
-                ? "Within the listing window, subject to approval"
-                : "Not permitted"}
-            </dd>
-          </>
-        )}
-      </dl>
-
-      <ul className="permissions" aria-label="Allowed tools">
-        {manifest.allowed_tools.map(tool => (
-          <li key={tool}>{tool}</li>
-        ))}
-      </ul>
-    </>
+            </>
+          )}
+        </div>
+      )}
+      <details className="technical-details">
+        <summary>Permission record</summary>
+        {requestId && <p className="metadata request-id">Request ID: {requestId}</p>}
+        <ul className="permissions" aria-label="Allowed tools">
+          {tools.map(tool => <li key={tool}>{tool}</li>)}
+        </ul>
+        <dl className="audit-facts">
+          {manifest.sheet_id && <><dt>Spreadsheet ID</dt><dd>{manifest.sheet_id}</dd></>}
+          {manifest.window_start && <><dt>Window start (original)</dt><dd>{manifest.window_start}</dd></>}
+          {manifest.window_end && <><dt>Window end (original)</dt><dd>{manifest.window_end}</dd></>}
+          {manifest.calendar_list_start && <><dt>Listing start (original)</dt><dd>{manifest.calendar_list_start}</dd></>}
+          {manifest.calendar_list_end && <><dt>Listing end (original)</dt><dd>{manifest.calendar_list_end}</dd></>}
+        </dl>
+      </details>
+    </div>
   );
 }
+
 type TemplateLoadResult = "loaded" | "blocked" | "cancelled";
 
 export interface WorkflowFormHandle {
@@ -399,16 +352,16 @@ export default function WorkflowForm({
     }
   }
 
-    return (
+  return (
     <section
-      className={review ? "workflow-form" : "workflow-form composer-workspace"}
+      className={review ? "workflow-form permission-review-page" : "workflow-form composer-workspace"}
       aria-labelledby="new-workflow-heading"
       aria-busy={busy}
     >
       <div className="agent-intro">
         <h2 id="new-workflow-heading">
           {review
-            ? "Confirm your request"
+            ? "Review Action Manifest"
             : "What would you like to get done?"}
         </h2>
 
@@ -426,89 +379,67 @@ export default function WorkflowForm({
       )}
 
       {review ? (
-        <form onSubmit={submit}>
-          <h3>Review Action Manifest</h3>
-
-          <p className="plain-text">
-            {review.body.request}
-          </p>
-
-          {review.body.sheet_url && (
-            <p className="plain-text">
-              Spreadsheet: {review.body.sheet_url}
-            </p>
-          )}
-
-          {review.manifest.allowed_tools.includes("propose_event") && (
-            <p className="fine">
-              Local window ({timezone}):{" "}
-              {fields.windowStart.replace("T", " ")} to{" "}
-              {fields.windowEnd.replace("T", " ")}.
-              Timestamps below are UTC.
-            </p>
-          )}
-
-          <ManifestScope manifest={review.manifest} />
-
-          <p className="fine">
-            The server validates and stores the final permission
-            scope. The agent may read permitted data and send
-            relevant content to the configured LLM. All external writes require separate approval.
-          </p>
-          
-
-          <p className="fine request-id">
-            Request ID: {review.body.request_id}
-          </p>
-
-          {uncertain && (
-            <p className="notice" role="status">
-              The saved outcome is uncertain. Inspect history
-              before retrying. Retrying this review uses the
-              same request ID and scope.
-            </p>
-          )}
-
-          <label className="check-field">
-            <input
-              type="checkbox"
-              checked={confirmed}
-              disabled={busy}
-              onChange={event =>
-                setConfirmed(event.target.checked)
-              }
-              required
-            />
-            I confirm this request and permission scope.
-          </label>
-
-          <div className="controls">
-            <button
-              type="submit"
-              className="primary"
-              disabled={!confirmed || busy}
-            >
-              {busy
-                ? "Starting workflow…"
-                : attempted
-                  ? "Retry same request"
-                  : "Confirm and run"}
-            </button>
-
-            <button
-              type="button"
-              disabled={busy}
-              onClick={edit}
-            >
-              {uncertain ? "Discard review" : "Back to edit"}
-            </button>
+        <form className="permission-review-form" onSubmit={submit}>
+          <div className="permission-request">
+            <p className="plain-text">{review.body.request}</p>
           </div>
+          <ManifestScope manifest={review.manifest} requestId={review.body.request_id} />
 
-          {busy && (
-            <p role="status">
-              Submitting your confirmed workflow…
+          <div className="permission-confirmation">
+            <p>
+              WorkspaceAgent may read only the permitted resources and share relevant
+              content with the configured AI service. External changes require separate
+              approval. Confirming this request does not approve those changes.
             </p>
-          )}
+            {uncertain && (
+              <p className="notice" role="status">
+                The saved outcome is uncertain. Inspect history
+                before retrying. Retrying this review uses the
+                same request ID and scope.
+              </p>
+            )}
+
+            <label className="check-field">
+              <input
+                type="checkbox"
+                checked={confirmed}
+                disabled={busy}
+                onChange={event =>
+                  setConfirmed(event.target.checked)
+                }
+                required
+              />
+              I confirm this request and permission scope.
+            </label>
+
+            <div className="controls">
+              <button
+                type="submit"
+                className="primary"
+                disabled={!confirmed || busy}
+              >
+                {busy
+                  ? "Starting workflow…"
+                  : attempted
+                    ? "Retry same request"
+                    : "Confirm and run"}
+              </button>
+
+              <button
+                type="button"
+                disabled={busy}
+                onClick={edit}
+              >
+                {uncertain ? "Discard review" : "Back to edit"}
+              </button>
+            </div>
+
+            {busy && (
+              <p role="status">
+                Submitting your confirmed workflow…
+              </p>
+            )}
+          </div>
         </form>
       ) : (
         <>

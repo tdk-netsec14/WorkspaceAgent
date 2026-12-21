@@ -16,6 +16,7 @@ import WorkflowForm, {
 import AutomationLibrary from "./AutomationLibrary";
 import type { AutomationTemplate } from "../automationTemplates";
 import ExecutionTimeline from "./ExecutionTimeline";
+import { stopMessage } from "../presentation";
 import {
   ApiError,
   errorMessage,
@@ -78,22 +79,16 @@ function WorkflowDetailPanel({
         Updated {dateLabel(workflow.updated_at)}
       </p>
 
-      <p className="metadata">
-        Request ID: {workflow.request_id}
-      </p>
+      {stopMessage(workflow.result?.stop_reason) && (
+        <p className="notice">{stopMessage(workflow.result?.stop_reason)}</p>
+      )}
 
-      {workflow.result?.stop_reason &&
-        workflow.result.stop_reason !== "COMPLETED" && (
-          <p className="notice">
-            Stop reason: {workflow.result.stop_reason}
-          </p>
-        )}
-
-      <div className="detail-section">
-        <h4>Confirmed permissions</h4>
-
-        <ManifestScope manifest={workflow.manifest} />
-      </div>
+      <details className="inline-manifest">
+        <summary>Confirmed permissions</summary>
+        <div className="inline-manifest-body">
+          <ManifestScope manifest={workflow.manifest} />
+        </div>
+      </details>
 
       <div className="detail-section">
         <h4>External actions ({workflow.actions.length})</h4>
@@ -104,7 +99,7 @@ function WorkflowDetailPanel({
           <div className="action-reviews">
             {workflow.actions.map(action => (
               <ActionReview
-                key={`${action.id}:${action.payload_hash}:${action.status}:${action.reconciled_at}`}
+                key={`${action.id}:${action.payload_hash}:${action.status}:${action.reconciled_at}:${workflow.status}`}
                 action={action}
                 workflowStatus={workflow.status}
                 busy={busy}

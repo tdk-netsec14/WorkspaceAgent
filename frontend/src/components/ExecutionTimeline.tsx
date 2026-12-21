@@ -1,5 +1,8 @@
 import { useState } from "react";
 import type { AuditEvent, ExecutionStep, WorkflowDetail } from "../types";
+import { ProductIcon } from "./WorkspaceIcons";
+import { calendarDate, zonedTime } from "../presentation";
+import "../conversation.css";
 
 type AuditFilter = "all" | "workflow" | "tool" | "action" | "other";
 
@@ -157,207 +160,129 @@ function RequestedStep({
   );
 }
 
-function slotTime(value: string, timezone: string): string {
-  const date = new Date(value);
-
-  try {
-    return date.toLocaleString(undefined, {
-      dateStyle: "medium",
-      timeStyle: "short",
-      timeZone: timezone,
-    }) + ` (${timezone})`;
-  } catch {
-    return date.toLocaleString(undefined, {
-      dateStyle: "medium",
-      timeStyle: "short",
-      timeZone: "UTC",
-    }) + " (UTC)";
-  }
-}
-function CalendarResults({
-  workflow,
-}: {
-  workflow: WorkflowDetail;
-}) {
+function CalendarResults({ workflow }: { workflow: WorkflowDetail }) {
   const listing = workflow.result?.calendar_listing;
-
   if (!listing) return null;
-
-  const {
-    timezone,
-    calendar_list_start,
-    calendar_list_end,
-  } = workflow.manifest;
+  const { timezone, calendar_list_start, calendar_list_end } = workflow.manifest;
 
   return (
-    <section
-      className="saved-calendar"
-      aria-label="Saved calendar events"
-    >
-      <div className="detail-heading">
-        <h5>Calendar events</h5>
-
-        <span className="metadata">
-          {listing.events.length} returned
-        </span>
+    <section className="result-card saved-calendar" aria-label="Saved calendar events">
+      <div className="result-heading">
+        <ProductIcon product="calendar" size={24} />
+        <h4>Calendar events</h4>
+        <span className="metadata">{listing.events.length} returned</span>
       </div>
-
       {calendar_list_start && calendar_list_end && (
         <p className="metadata">
-          {slotTime(calendar_list_start, timezone)}
-          {" to "}
-          {slotTime(calendar_list_end, timezone)}
+          {zonedTime(calendar_list_start, timezone)} – {zonedTime(calendar_list_end, timezone)}
         </p>
       )}
-
       {listing.truncated && (
         <p className="notice">
-          The listing is incomplete. Rescheduling is blocked
-          for this listing. Choose a shorter window and run
-          a new workflow.
+          This listing is incomplete. Rescheduling is blocked. Choose a shorter window
+          and run a new request.
         </p>
       )}
-
       {listing.events.length === 0 ? (
-        <p>
-          {listing.truncated
-            ? "No events were returned in this incomplete listing."
-            : "No events were found in the selected window."}
-        </p>
+        <p>{listing.truncated
+          ? "No events were returned in this incomplete listing."
+          : "No events were found in the selected window."}</p>
       ) : (
         <ul className="calendar-result-list">
           {listing.events.map(event => (
-            <li
-              key={event.event_id}
-              className="calendar-result"
-            >
+            <li key={event.event_id} className="calendar-result">
               <div className="detail-heading">
                 <strong>{event.title}</strong>
-
-                <span className="metadata">
-                  {event.status}
+                <span className="trace-status trace-neutral">
+                  {event.status === "confirmed" ? "Confirmed" : "Tentative"}
                 </span>
               </div>
-
               {event.all_day ? (
-                <p>
-                  All day · {event.start} to {event.end}
-                  {" "}(end date exclusive)
-                </p>
+                <p>All day · {calendarDate(event.start)} to {calendarDate(event.end)} (end date exclusive)</p>
               ) : (
-                <p>
-                  {slotTime(event.start, timezone)}
-                  {" to "}
-                  {slotTime(event.end, timezone)}
-                </p>
+                <p>{zonedTime(event.start, timezone)} – {zonedTime(event.end, timezone)}</p>
               )}
-
               <p className="metadata">
-                {listing.truncated
-                  ? "Rescheduling unavailable: incomplete listing"
-                  : event.reschedulable
-                    ? "Rescheduling candidate at lookup"
+                {listing.truncated ? "Rescheduling unavailable: incomplete listing"
+                  : event.reschedulable ? "Rescheduling candidate at lookup"
                     : "Not eligible for rescheduling"}
               </p>
             </li>
           ))}
         </ul>
       )}
-
-      <p className="fine">
-        Saved snapshot, not live calendar state.
-        Rescheduling requires manifest permission,
-        current backend checks and human approval.
-      </p>
+      <p className="fine">Saved snapshot · {timezone}. Rescheduling requires permission and approval.</p>
     </section>
   );
 }
-function SavedResults({
-  workflow,
-}: {
-  workflow: WorkflowDetail;
-}) {
+
+function SavedResults({ workflow }: { workflow: WorkflowDetail }) {
   const analysis = workflow.result?.analysis;
   const availability = workflow.result?.availability;
+  const timezone = workflow.manifest.timezone;
 
-  if (
-  !analysis &&
-  !availability &&
-  !workflow.result?.calendar_listing
-) return null;
+  if (!analysis && !availability && !workflow.result?.calendar_listing) return null;
 
   return (
-    <div className="detail-section saved-results">
-      <h4>Saved tool results</h4>
-
+    <div className="saved-results" aria-label="Saved workspace results">
       {analysis && (
-        <div className="metrics" aria-label="Task statistics">
-          <div>
-            <span>Total tasks</span>
-            <strong>{analysis.total}</strong>
+        <section className="result-card sheet-result" aria-label="Spreadsheet analysis">
+          <div className="result-heading">
+            <ProductIcon product="sheets" size={24} />
+            <h4>Task overview</h4>
           </div>
-
-          <div>
-            <span>Completed</span>
-            <strong>{analysis.completed}</strong>
+          <div className="result-metrics" aria-label="Task statistics">
+            <div><span>Total tasks</span><strong>{analysis.total}</strong></div>
+            <div><span>Completed</span><strong>{analysis.completed}</strong></div>
+            <div className={analysis.overdue > 0 ? "metric-overdue" : ""}>
+              <span>Overdue</span><strong>{analysis.overdue}</strong>
+            </div>
+            <div><span>Completion</span><strong>{analysis.completion_percent}%</strong></div>
           </div>
-
-          <div>
-            <span>Overdue</span>
-            <strong>{analysis.overdue}</strong>
-          </div>
-
-          <div>
-            <span>Completion</span>
-            <strong>{analysis.completion_percent}%</strong>
-          </div>
-        </div>
-      )}
-
-      {availability && (
-        <div className="saved-availability">
-          <h5>Calendar availability</h5>
-
-          {availability.slot ? (
-            <dl className="audit-facts">
-              <dt>Available from</dt>
-              <dd>
-                {slotTime(
-                  availability.slot.start,
-                  workflow.manifest.timezone
-                )}
-
-                <span className="metadata action-local-time">
-                  {availability.slot.start}
-                </span>
-              </dd>
-
-              <dt>Available until</dt>
-              <dd>
-                {slotTime(
-                  availability.slot.end,
-                  workflow.manifest.timezone
-                )}
-
-                <span className="metadata action-local-time">
-                  {availability.slot.end}
-                </span>
-              </dd>
-            </dl>
+          {analysis.overdue_tasks.length > 0 ? (
+            <>
+              <h5>Overdue tasks</h5>
+              <div className="overdue-table-wrap" tabIndex={0} role="region" aria-label="Overdue tasks table">
+                <table className="overdue-table">
+                  <thead><tr><th scope="col">Task</th><th scope="col">Owner</th><th scope="col">Due date</th><th scope="col">Status</th></tr></thead>
+                  <tbody>
+                    {analysis.overdue_tasks.map((task, index) => (
+                      <tr key={index}>
+                        <td>{task.task}</td><td>{task.owner}</td>
+                        <td>{calendarDate(task.due_date)}</td>
+                        <td><span className="trace-status trace-danger">Overdue</span></td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </>
           ) : (
-            <p>No matching slot was recorded.</p>
+            <p>{analysis.overdue === 0 ? "No overdue tasks recorded." : "No overdue task details were returned."}</p>
           )}
-
-          <p className="metadata">
-            Saved availability is not a reservation.
-          </p>
-        </div>
+          {analysis.overdue !== analysis.overdue_tasks.length && (
+            <p className="fine">{analysis.overdue_tasks.length} of {analysis.overdue} overdue tasks shown.</p>
+          )}
+          <p className="fine">Saved spreadsheet analysis.</p>
+        </section>
+      )}
+      {availability && (
+        <section className="result-card saved-availability" aria-label="Calendar availability">
+          <div className="result-heading">
+            <ProductIcon product="calendar" size={24} />
+            <h4>Calendar availability</h4>
+          </div>
+          {availability.slot ? (
+            <dl className="scope-fields">
+              <dt>Available from</dt><dd>{zonedTime(availability.slot.start, timezone)}</dd>
+              <dt>Available until</dt><dd>{zonedTime(availability.slot.end, timezone)}</dd>
+              <dt>Timezone</dt><dd>{timezone}</dd>
+            </dl>
+          ) : <p>No matching slot was recorded.</p>}
+          <p className="fine">Saved availability, not a reservation.</p>
+        </section>
       )}
       <CalendarResults workflow={workflow} />
-      <p className="fine">
-        These are the latest saved results, not separate
-        results for every repeated tool call.
-      </p>
     </div>
   );
 }
@@ -455,123 +380,133 @@ export default function ExecutionTimeline({
         eventCategory(event) === filter
       );
 
+  const blocked = steps.filter(step => step.status === "BLOCKED").length;
+  const failed = steps.filter(step => step.status === "FAILED").length;
+
   return (
-    <section
-      className="detail-section execution-timeline"
-      aria-label={
-        showAudit
-          ? "Execution and audit history"
-          : "Tool activity"
-      }
-    >
-      <h4>Tool activity</h4>
-
-      <p className="metadata">
-        Recorded model requests attempted:{" "}
-        {workflow.result?.model_calls ?? "Not recorded"}
-        {" · "}Recorded tool results: {steps.length}
-      </p>
-
-      {running && !outstanding && (
-        <p className="metadata" role="status">
-          Workflow running. Waiting for the next
-          recorded step…
+    <section className="detail-section execution-timeline result-timeline"
+      aria-label={showAudit ? "Execution and audit history" : "Saved results"}>
+      {(blocked > 0 || failed > 0) && (
+        <p className="notice">
+          {blocked > 0 && `${blocked} ${blocked === 1 ? "operation" : "operations"} blocked by policy. `}
+          {failed > 0 && `${failed} ${failed === 1 ? "operation" : "operations"} failed. `}
+          Details are available in History.
         </p>
       )}
-
-      {steps.length === 0 && !outstanding ? (
-        <p>No saved tool results are available.</p>
-      ) : (
-        <ol
-          className="trace-steps"
-          aria-label="Recorded tool activity"
-        >
-          {steps.map((step, index) => (
-            <StepRow key={index} step={step} />
-          ))}
-
-          {outstanding && (
-            <RequestedStep
-              key={`request-${outstanding.id}`}
-              event={outstanding}
-              running={running}
-            />
-          )}
-        </ol>
-      )}
-
-      {steps.length > 0 && (
-        <p className="fine">
-          Historical tool outcomes are not current action
-          statuses. A PENDING proposal does not mean an
-          external write was executed.
-        </p>
-      )}
-
       <SavedResults workflow={workflow} />
-
       {showAudit && (
-        <div className="detail-section">
-          <h4>Audit history</h4>
-
-          <div className="audit-toolbar">
-            <label className="audit-filter">
-              Event filter
-
-              <select
-                value={filter}
-                onChange={event =>
-                  setFilter(event.target.value as AuditFilter)
-                }
-              >
-                <option value="all">All events</option>
-                <option value="workflow">
-                  Workflow events
-                </option>
-                <option value="tool">Tool events</option>
-                <option value="action">Action events</option>
-                <option value="other">Other events</option>
-              </select>
-            </label>
-
-            <p className="metadata">
-              Showing {visible.length} of {events.length} returned events
-            </p>
-          </div>
-
-          {workflow.audit_events_truncated && (
-            <p className="notice" role="status">
-              The API returned only the latest {events.length} audit
-              events. Earlier records are omitted from this response.
-            </p>
-          )}
+        <details className="technical-details execution-record">
+          <summary>Execution and audit details</summary>
+          <dl className="audit-facts">
+            <dt>Request ID</dt><dd>{workflow.request_id}</dd>
+            {workflow.result?.stop_reason && <><dt>Stop reason</dt><dd>{workflow.result.stop_reason}</dd></>}
+          </dl>
+          <h4>Tool activity</h4>
 
           <p className="metadata">
-            Ordered by audit ID. Times are shown in
-            browser-local time and original server format.
+            Recorded model requests attempted:{" "}
+            {workflow.result?.model_calls ?? "Not recorded"}
+            {" · "}Recorded tool results: {steps.length}
           </p>
 
-          {visible.length === 0 ? (
-            <p>
-              {events.length === 0
-                ? "No audit events were returned."
-                : "No events match this filter."}
+          {running && !outstanding && (
+            <p className="metadata" role="status">
+              Workflow running. Waiting for the next
+              recorded step…
             </p>
+          )}
+
+          {steps.length === 0 && !outstanding ? (
+            <p>No saved tool results are available.</p>
           ) : (
             <ol
-              className="audit-events"
-              aria-label="Recorded audit events"
-              tabIndex={0}
+              className="trace-steps"
+              aria-label="Recorded tool activity"
             >
-              {visible.map(event => (
-                <AuditRow
-                  key={event.id}
-                  event={event}
-                />
+              {steps.map((step, index) => (
+                <StepRow key={index} step={step} />
               ))}
+
+              {outstanding && (
+                <RequestedStep
+                  key={`request-${outstanding.id}`}
+                  event={outstanding}
+                  running={running}
+                />
+              )}
             </ol>
           )}
-        </div>
+
+          {steps.length > 0 && (
+            <p className="fine">
+              Historical tool outcomes are not current action
+              statuses. A PENDING proposal does not mean an
+              external write was executed.
+            </p>
+          )}
+
+          <div className="detail-section">
+            <h4>Audit history</h4>
+
+            <div className="audit-toolbar">
+              <label className="audit-filter">
+                Event filter
+
+                <select
+                  value={filter}
+                  onChange={event =>
+                    setFilter(event.target.value as AuditFilter)
+                  }
+                >
+                  <option value="all">All events</option>
+                  <option value="workflow">
+                    Workflow events
+                  </option>
+                  <option value="tool">Tool events</option>
+                  <option value="action">Action events</option>
+                  <option value="other">Other events</option>
+                </select>
+              </label>
+
+              <p className="metadata">
+                Showing {visible.length} of {events.length} returned events
+              </p>
+            </div>
+
+            {workflow.audit_events_truncated && (
+              <p className="notice" role="status">
+                The API returned only the latest {events.length} audit
+                events. Earlier records are omitted from this response.
+              </p>
+            )}
+
+            <p className="metadata">
+              Ordered by audit ID. Times are shown in
+              browser-local time and original server format.
+            </p>
+
+            {visible.length === 0 ? (
+              <p>
+                {events.length === 0
+                  ? "No audit events were returned."
+                  : "No events match this filter."}
+              </p>
+            ) : (
+              <ol
+                className="audit-events"
+                aria-label="Recorded audit events"
+                tabIndex={0}
+              >
+                {visible.map(event => (
+                  <AuditRow
+                    key={event.id}
+                    event={event}
+                  />
+                ))}
+              </ol>
+            )}
+          </div>
+        </details>
       )}
     </section>
   );

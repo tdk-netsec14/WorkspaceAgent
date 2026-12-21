@@ -17,6 +17,10 @@ import type {
   WorkflowStatus,
 } from "../types";
 
+import { ProductIcon } from "./WorkspaceIcons";
+import { calendarDate, localTime, spreadsheetLink, statusLabels, zonedTime } from "../presentation";
+import "../conversation.css";
+
 export type RunOperation = (
   operation: () => Promise<string>,
 ) => Promise<void>;
@@ -28,7 +32,7 @@ export function StatusBadge({
 }) {
   return (
     <span className={`status-badge status-${status.toLowerCase()}`}>
-      {status}
+      {statusLabels[status]}
     </span>
   );
 }
@@ -69,21 +73,6 @@ export function operationError(error: unknown): string {
   }
 
   return errorMessage(error);
-}
-
-function formatInZone(
-  value: string,
-  timezone: string,
-): string {
-  try {
-    return new Date(value).toLocaleString(undefined, {
-      dateStyle: "medium",
-      timeStyle: "short",
-      timeZone: timezone,
-    });
-  } catch {
-    return value;
-  }
 }
 
 export const actionLabels: Record<ActionView["kind"], string> = {
@@ -150,198 +139,112 @@ export function actionTitle(action: ActionView): string {
   }
 }
 
-function ActionTime({
-  value,
-  timezone,
-}: {
-  value: string;
-  timezone: string;
-}) {
-  return (
-    <>
-      <span>{value}</span>
-
-      <span className="metadata action-local-time">
-        {formatInZone(value, timezone)}
-      </span>
-    </>
-  );
+function ActionTime({ value, timezone }: { value: string; timezone: string }) {
+  return <time dateTime={value}>{zonedTime(value, timezone)}</time>;
 }
 
-function ActionPayload({
-  action,
-}: {
-  action: ActionView;
-}) {
+function ActionPayload({ action }: { action: ActionView }) {
   switch (action.kind) {
     case "GMAIL_DRAFT": {
       const p = action.payload;
-
       return (
         <>
-          <dt>Recipient</dt>
-          <dd>{p.recipient}</dd>
-
-          <dt>Subject</dt>
-          <dd>{p.subject}</dd>
-
-          <dt>Body</dt>
-          <dd className="payload-body">{p.body}</dd>
+          <dt>Recipient</dt><dd>{p.recipient}</dd>
+          <dt>Subject</dt><dd>{p.subject}</dd>
+          <dt>Body</dt><dd className="payload-body action-email-body">{p.body}</dd>
         </>
       );
     }
-
     case "CALENDAR_EVENT": {
       const p = action.payload;
-
       return (
         <>
-          <dt>Title</dt>
-          <dd>{p.title}</dd>
-
-          <dt>Calendar</dt>
-          <dd>{p.calendar_id}</dd>
-
-          <dt>Start</dt>
-          <dd>
-            <ActionTime
-              value={p.start}
-              timezone={p.timezone}
-            />
-          </dd>
-
-          <dt>End</dt>
-          <dd>
-            <ActionTime
-              value={p.end}
-              timezone={p.timezone}
-            />
-          </dd>
-
-          <dt>Timezone</dt>
-          <dd>{p.timezone}</dd>
+          <dt>Title</dt><dd>{p.title}</dd>
+          <dt>Calendar</dt><dd>Primary calendar</dd>
+          <dt>Start</dt><dd><ActionTime value={p.start} timezone={p.timezone} /></dd>
+          <dt>End</dt><dd><ActionTime value={p.end} timezone={p.timezone} /></dd>
+          <dt>Timezone</dt><dd>{p.timezone}</dd>
         </>
       );
     }
-
     case "SHEET_ADD_TASK": {
       const p = action.payload;
-
       return (
         <>
-          <dt>Spreadsheet ID</dt>
-          <dd>{p.sheet_id}</dd>
-
-          <dt>Target</dt>
-          <dd>Tasks tab — next safe empty row (A:D)</dd>
-
-          <dt>Task</dt>
-          <dd>{p.task}</dd>
-
-          <dt>Owner</dt>
-          <dd>{p.owner}</dd>
-
-          <dt>Due date</dt>
-          <dd>{p.due_date}</dd>
-
-          <dt>Initial status</dt>
-          <dd>{p.status}</dd>
+          <dt>Spreadsheet</dt><dd><a href={spreadsheetLink(p.sheet_id)} target="_blank" rel="noopener noreferrer">Open selected spreadsheet</a></dd>
+          <dt>Target</dt><dd>Tasks tab — next safe empty row (A:D)</dd>
+          <dt>Task</dt><dd>{p.task}</dd>
+          <dt>Owner</dt><dd>{p.owner}</dd>
+          <dt>Due date</dt><dd>{calendarDate(p.due_date)}</dd>
+          <dt>Initial status</dt><dd>{p.status}</dd>
         </>
       );
     }
-
     case "SHEET_UPDATE_STATUS": {
       const p = action.payload;
-
       return (
         <>
-          <dt>Spreadsheet ID</dt>
-          <dd>{p.sheet_id}</dd>
-
-          <dt>Target cell</dt>
-          <dd>Tasks!C{p.row_number}</dd>
-
-          <dt>Task</dt>
-          <dd>{p.previous.task}</dd>
-
-          <dt>Owner</dt>
-          <dd>{p.previous.owner}</dd>
-
-          <dt>Due date</dt>
-          <dd>{p.previous.due_date}</dd>
-
-          <dt>Current status (at proposal)</dt>
-          <dd>{p.previous.status}</dd>
-
-          <dt>Proposed status</dt>
-          <dd>
-            <strong>{p.new_status}</strong>
-          </dd>
+          <dt>Spreadsheet</dt><dd><a href={spreadsheetLink(p.sheet_id)} target="_blank" rel="noopener noreferrer">Open selected spreadsheet</a></dd>
+          <dt>Target cell</dt><dd>Tasks!C{p.row_number}</dd>
+          <dt>Task</dt><dd>{p.previous.task}</dd>
+          <dt>Owner</dt><dd>{p.previous.owner}</dd>
+          <dt>Due date</dt><dd>{calendarDate(p.previous.due_date)}</dd>
+          <dt>Current status (at proposal)</dt><dd className="action-before">{p.previous.status}</dd>
+          <dt>Proposed status</dt><dd className="action-after"><strong>{p.new_status}</strong></dd>
         </>
       );
     }
-
     case "CALENDAR_RESCHEDULE": {
       const p = action.payload;
-
-      const minutes =
-        (Date.parse(p.end) - Date.parse(p.start)) / 60_000;
-
+      const minutes = (Date.parse(p.end) - Date.parse(p.start)) / 60_000;
       return (
         <>
-          <dt>Title</dt>
-          <dd>{p.title}</dd>
-
-          <dt>Calendar</dt>
-          <dd>{p.calendar_id}</dd>
-
-          <dt>Event ID</dt>
-          <dd>{p.event_id}</dd>
-
-          <dt>Original start</dt>
-          <dd>
-            <ActionTime
-              value={p.old_start}
-              timezone={p.timezone}
-            />
-          </dd>
-
-          <dt>Original end</dt>
-          <dd>
-            <ActionTime
-              value={p.old_end}
-              timezone={p.timezone}
-            />
-          </dd>
-
-          <dt>Proposed start</dt>
-          <dd>
-            <ActionTime
-              value={p.start}
-              timezone={p.timezone}
-            />
-          </dd>
-
-          <dt>Proposed end</dt>
-          <dd>
-            <ActionTime
-              value={p.end}
-              timezone={p.timezone}
-            />
-          </dd>
-
-          <dt>Duration</dt>
-          <dd>{minutes} minutes (unchanged)</dd>
-
-          <dt>Timezone</dt>
-          <dd>{p.timezone}</dd>
-
-          <dt>Event version (ETag)</dt>
-          <dd>{p.etag}</dd>
+          <dt>Title</dt><dd>{p.title}</dd>
+          <dt>Calendar</dt><dd>Primary calendar</dd>
+          <dt>Original start</dt><dd className="action-before"><ActionTime value={p.old_start} timezone={p.timezone} /></dd>
+          <dt>Original end</dt><dd className="action-before"><ActionTime value={p.old_end} timezone={p.timezone} /></dd>
+          <dt>Proposed start</dt><dd className="action-after"><ActionTime value={p.start} timezone={p.timezone} /></dd>
+          <dt>Proposed end</dt><dd className="action-after"><ActionTime value={p.end} timezone={p.timezone} /></dd>
+          <dt>Duration</dt><dd>{minutes} minutes (unchanged)</dd>
+          <dt>Timezone</dt><dd>{p.timezone}</dd>
+          <dt>Meeting identity</dt><dd>Check the original time and exact event record below.</dd>
         </>
       );
     }
   }
+}
+
+function ActionRecord({ action }: { action: ActionView }) {
+  return (
+    <details className="technical-details">
+      <summary>Action record</summary>
+      <dl className="audit-facts">
+        <dt>Action ID</dt><dd>{action.id}</dd>
+        <dt>Payload hash</dt><dd className="payload-hash">{action.payload_hash}</dd>
+        <dt>Approval deadline (original)</dt><dd>{action.expires_at}</dd>
+        {action.claimed_at && <><dt>Execution claimed</dt><dd>{action.claimed_at}</dd></>}
+        {action.provider_id && <><dt>Provider ID</dt><dd>{action.provider_id}</dd></>}
+        {action.reconciled_at && <><dt>Reconciled / acknowledged</dt><dd>{action.reconciled_at}</dd></>}
+        {action.error_code && <><dt>Reason</dt><dd>{action.error_code}</dd></>}
+        {(action.kind === "SHEET_ADD_TASK" || action.kind === "SHEET_UPDATE_STATUS") && (
+          <><dt>Spreadsheet ID</dt><dd>{action.payload.sheet_id}</dd></>
+        )}
+        {action.kind === "CALENDAR_EVENT" && (
+          <><dt>Start (original)</dt><dd>{action.payload.start}</dd><dt>End (original)</dt><dd>{action.payload.end}</dd></>
+        )}
+        {action.kind === "CALENDAR_RESCHEDULE" && (
+          <>
+            <dt>Event ID</dt><dd>{action.payload.event_id}</dd>
+            <dt>Event version (ETag)</dt><dd>{action.payload.etag}</dd>
+            <dt>Original start</dt><dd>{action.payload.old_start}</dd>
+            <dt>Original end</dt><dd>{action.payload.old_end}</dd>
+            <dt>Proposed start</dt><dd>{action.payload.start}</dd>
+            <dt>Proposed end</dt><dd>{action.payload.end}</dd>
+          </>
+        )}
+      </dl>
+    </details>
+  );
 }
 
 function actionResult(
@@ -364,7 +267,7 @@ function actionResult(
       ? " (manually acknowledged; outcome unverified)"
       : "";
 
-  return `${label} · ${result.id}: ${result.status}${acknowledged}.`;
+  return `${label}: ${statusLabels[result.status]}${acknowledged}.`;
 }
 
 interface ActionProps {
@@ -459,56 +362,25 @@ export default function ActionReview({
       className="action-review"
       aria-label={label + " action"}
     >
-      <div className="detail-heading">
-        <h5>{label}</h5>
+      <div className="detail-heading action-card-heading">
+        <div className="action-card-title">
+          <ProductIcon product={action.kind === "GMAIL_DRAFT" ? "gmail" :
+            action.kind === "CALENDAR_EVENT" || action.kind === "CALENDAR_RESCHEDULE" ? "calendar" : "sheets"} />
+          <div>
+            <h5>{label}</h5>
+            {action.status === "PENDING" && <p className="fine">Review by {localTime(action.expires_at)}</p>}
+          </div>
+        </div>
         <StatusBadge status={action.status} />
       </div>
 
       <dl className="scope-fields action-payload">
         <ActionPayload action={action} />
-
-        <dt>Action ID</dt>
-        <dd>{action.id}</dd>
-
-        <dt>Payload hash</dt>
-        <dd className="payload-hash">
-          {action.payload_hash}
-        </dd>
-
-        <dt>Approval deadline</dt>
-        <dd>
-          {new Date(action.expires_at).toLocaleString()}
-          {" "}({action.expires_at})
-        </dd>
-
-        {action.claimed_at && (
-          <>
-            <dt>Execution claimed</dt>
-            <dd>{action.claimed_at}</dd>
-          </>
-        )}
-
-        {action.provider_id && (
-          <>
-            <dt>Provider ID</dt>
-            <dd>{action.provider_id}</dd>
-          </>
-        )}
-
-        {action.reconciled_at && (
-          <>
-            <dt>Reconciled / acknowledged</dt>
-            <dd>{action.reconciled_at}</dd>
-          </>
-        )}
-
-        {action.error_code && (
-          <>
-            <dt>Reason</dt>
-            <dd>{action.error_code}</dd>
-          </>
-        )}
       </dl>
+      {(action.status === "FAILED" || action.status === "STALE") && (
+        <p className="notice">This action did not complete normally. Inspect the saved record before taking another action.</p>
+      )}
+      <ActionRecord action={action} />
 
       {action.status === "PENDING" && (
         <div className="action-decision">
@@ -650,7 +522,7 @@ export function WorkflowRecovery({
         throw new ApiError(0, "INVALID_RESPONSE");
       }
 
-      return `Workflow ${result.id}: ${result.status}.`;
+      return `Request: ${statusLabels[result.status]}.`;
     });
   }
 

@@ -5,6 +5,9 @@ import ActionReview, {
 import { ManifestScope } from "./WorkflowForm";
 import ExecutionTimeline from "./ExecutionTimeline";
 import type { WorkflowDetail } from "../types";
+import { BrandMark } from "./WorkspaceIcons";
+import { localTime, stopMessage } from "../presentation";
+import "../conversation.css";
 
 interface Props {
   request: string;
@@ -35,7 +38,7 @@ export default function AgentRun({
 
   return (
     <section
-      className="agent-run"
+      className="agent-run conversation-run"
       aria-labelledby="agent-run-heading"
     >
       <div className="detail-heading">
@@ -52,11 +55,15 @@ export default function AgentRun({
 
       <div className="user-message">
         <p className="plain-text">{request}</p>
+        {workflow && <time dateTime={workflow.created_at} className="fine">{localTime(workflow.created_at)}</time>}
       </div>
 
       <div className="agent-message">
         <div className="detail-heading">
-          <h3>WorkspaceAgent</h3>
+          <div className="assistant-identity">
+            <BrandMark size={32} />
+            <h3>WorkspaceAgent</h3>
+          </div>
 
           {workflow && (
             <StatusBadge status={workflow.status} />
@@ -69,46 +76,33 @@ export default function AgentRun({
           <p role="status">Loading saved execution…</p>
         ) : (
           <>
-            <details className="inline-manifest">
-              <summary>Confirmed permissions</summary>
-
-              <div className="inline-manifest-body">
-                <ManifestScope manifest={workflow.manifest} />
-
-                <p className="fine">
-                  This is the saved workflow scope.
-                  External writes require separate approval.
-                </p>
-              </div>
-            </details>
-
-            <ExecutionTimeline
-              key={workflow.id}
-              workflow={workflow}
-              showAudit={false}
-            />
-
-            {workflow.result?.stop_reason &&
-              workflow.result.stop_reason !== "COMPLETED" && (
-                <p className="notice">
-                  Stop reason: {workflow.result.stop_reason}
-                </p>
-              )}
-
-            {workflow.result?.message ? (
-              <>
-                <h4>AI summary (unverified)</h4>
-
-                <p className="plain-text">
-                  {workflow.result.message}
-                </p>
-              </>
-            ) : !running && (
-              <p>
-                No AI summary was saved.
-                Inspect the execution in History.
+            {running && (
+              <p className="conversation-progress" role="status">
+                <span className="progress-dot" aria-hidden="true" />
+                Working on your request…
               </p>
             )}
+            {stopMessage(workflow.result?.stop_reason) && (
+              <p className="notice">{stopMessage(workflow.result?.stop_reason)}</p>
+            )}
+            {workflow.result?.message ? (
+              <div className="assistant-summary">
+                <p className="fine">AI summary · verify against the saved results</p>
+                <p className="plain-text">{workflow.result.message}</p>
+              </div>
+            ) : !running && (
+              <p>No AI summary was saved. Check the saved results and History.</p>
+            )}
+
+            <ExecutionTimeline key={workflow.id} workflow={workflow} showAudit={false} />
+
+            <details className="inline-manifest">
+              <summary>Confirmed permissions</summary>
+              <div className="inline-manifest-body">
+                <ManifestScope manifest={workflow.manifest} requestId={workflow.request_id} />
+                <p className="fine">External changes require separate approval.</p>
+              </div>
+            </details>
 
             {workflow.actions.length > 0 && (
               <section
@@ -121,9 +115,8 @@ export default function AgentRun({
 
                 {pending > 0 && (
                   <p className="approval-reminder">
-                    {pending} action(s) recorded as pending.
-                    Review the exact payload before approving.
-                    You can also manage these proposals in Approvals.
+                    {pending} {pending === 1 ? "action awaits" : "actions await"} your approval.
+                    Review each proposed change before deciding.
                   </p>
                 )}
 
