@@ -34,9 +34,9 @@ export default function PageFilters({
     <div className="page-filters">
       <div className="page-filter-fields">
         <label>
-          {searchLabel}
-
+          <span>Search</span>
           <input
+            aria-label={searchLabel}
             type="search"
             value={search}
             placeholder={placeholder}
@@ -66,7 +66,7 @@ export default function PageFilters({
 
       <div className="page-filter-footer">
         <p className="metadata" aria-live="polite">
-          Matching {noun} on this page: {shown} of {total}
+          {shown} of {total} {noun} on this page
         </p>
 
         <button

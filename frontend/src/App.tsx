@@ -211,48 +211,16 @@ export default function App() {
       )}
 
       <div className="integration-hub" hidden={page !== "integrations"}>
-        <section className="connected-account" aria-labelledby="account" aria-busy={busy}>
-          <p className="label">Google Workspace</p>
-          <h2 id="account">Account connected</h2>
-          <p className="email">{user.email}</p>
-          <p>
-            WorkspaceAgent can read task spreadsheets, list meetings,
-            check availability, create Gmail drafts and propose
-            calendar changes. Spreadsheet write permission is optional,
-            and external writes require approval.
-          </p>
-          <p>
-            Google grants broader permissions, including sending
-            email. WorkspaceAgent has no email sending feature.
-          </p>
-          <div className="controls">
-            <button disabled={busy} onClick={handleDisconnect}>
-              {busy ? "Disconnecting…" : "Disconnect"}
-            </button>
+        <IntegrationHub account={user} busy={busy} onReconnect={handleReconnect} onDisconnect={handleDisconnect} />
+
+        <details className="technical-details system-status-details">
+          <summary>System status</summary>
+          <div aria-label="System status">
+            <Service name="API service" online={backend} />
+            <Service name="Database" online={database} />
           </div>
-          <p className="fine">
-            Disconnect removes credentials from WorkspaceAgent.
-            To revoke access at Google, visit{" "}
-            <a
-              href="https://myaccount.google.com/connections"
-              target="_blank"
-              rel="noopener noreferrer"
-            >
-              Google Account connections
-            </a>.
-          </p>
-        </section>
-
-        <IntegrationHub
-          account={user}
-          busy={busy}
-          onReconnect={handleReconnect}
-        />
-
-        <aside aria-label="System status">
-          <Service name="FastAPI backend" online={backend} />
-          <Service name="PostgreSQL database" online={database} />
-        </aside>
+          <p className="fine">Checked when this page was loaded.</p>
+        </details>
       </div>
 
       {!busy && (

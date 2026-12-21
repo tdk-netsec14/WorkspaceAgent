@@ -16,7 +16,7 @@ import WorkflowForm, {
 import AutomationLibrary from "./AutomationLibrary";
 import type { AutomationTemplate } from "../automationTemplates";
 import ExecutionTimeline from "./ExecutionTimeline";
-import { stopMessage } from "../presentation";
+import { localTime, stopMessage } from "../presentation";
 import {
   ApiError,
   errorMessage,
@@ -49,11 +49,14 @@ type LoadResult<T> =
   | { key: string; data: T; error?: never }
   | { key: string; error: string; data?: never };
 
-function dateLabel(value: string) {
-  return new Date(value).toLocaleString(undefined, {
-    dateStyle: "medium",
-    timeStyle: "short",
-  });
+function historyGroup(value: string): "Today" | "Yesterday" | "Earlier" {
+  const date = new Date(value);
+  const today = new Date();
+  const yesterday = new Date(today);
+  yesterday.setDate(today.getDate() - 1);
+  if (date.toDateString() === today.toDateString()) return "Today";
+  if (date.toDateString() === yesterday.toDateString()) return "Yesterday";
+  return "Earlier";
 }
 
 function WorkflowDetailPanel({
@@ -73,14 +76,25 @@ function WorkflowDetailPanel({
         <StatusBadge status={workflow.status} />
       </div>
 
+      <p className="metadata">Original request</p>
       <p className="detail-request">{workflow.request}</p>
 
       <p className="metadata">
-        Updated {dateLabel(workflow.updated_at)}
+        Updated {localTime(workflow.updated_at)}
       </p>
 
       {stopMessage(workflow.result?.stop_reason) && (
         <p className="notice">{stopMessage(workflow.result?.stop_reason)}</p>
+      )}
+
+      {workflow.result?.message && (
+        <div className="detail-section">
+          <h4>AI summary (unverified)</h4>
+
+          <p className="plain-text">
+            {workflow.result.message}
+          </p>
+        </div>
       )}
 
       <details className="inline-manifest">
@@ -116,18 +130,8 @@ function WorkflowDetailPanel({
         runOperation={runOperation}
       />
 
-      {workflow.result?.message && (
-        <div className="detail-section">
-          <h4>AI summary (unverified)</h4>
-
-          <p className="plain-text">
-            {workflow.result.message}
-          </p>
-        </div>
-      )}
-
       <ExecutionTimeline key={workflow.id} workflow={workflow} />
-      
+
     </article>
   );
 }
@@ -158,13 +162,14 @@ const [templateNotice, setTemplateNotice] = useState("");
   const [workspaceRun, setWorkspaceRun] =
   useState<{ id: string; request: string; finished: boolean } | null>(null);
   const [requestNotice, setRequestNotice] = useState("");
-  
+
   const [offset, setOffset] = useState(0);
   const [revision, setRevision] = useState(0);
 
   const [selection, setSelection] =
     useState<string | null>(null);
 
+  const [expandedHistoryId, setExpandedHistoryId] = useState<string | null>(null);
   const [historySearch, setHistorySearch] = useState("");
   const [historyStatus, setHistoryStatus] = useState("all");
 
@@ -202,9 +207,9 @@ const visibleRows = rows.filter(row =>
   ),
 );
 
-const selectedVisible = visibleRows.some(
-  row => row.id === selectedId,
-);
+const groupedRows = (["Today", "Yesterday", "Earlier"] as const)
+  .map(label => ({ label, rows: visibleRows.filter(row => historyGroup(row.created_at) === label) }))
+  .filter(group => group.rows.length > 0);
 
 const activeId = page === "history"
   ? selectedId
@@ -490,6 +495,7 @@ const historyDetail =
   });
 
   setSelection(workflow.id);
+  setExpandedHistoryId(null);
   setDetail(null);
   refreshLatest();
 }
@@ -540,6 +546,7 @@ const historyDetail =
       onRefresh={refresh}
      onOpenHistory={() => {
   setSelection(workspaceRun.id);
+  setExpandedHistoryId(workspaceRun.id);
   setHistorySearch("");
   setHistoryStatus("all");
   refreshLatest();
@@ -566,11 +573,11 @@ const historyDetail =
 </div>
 
       {operationBusy && (
-        <p role="status">Processing action request…</p>
+        <p className="management-operation" role="status">Processing action request…</p>
       )}
 
-      {operationNotice && (
-        <p
+      {operationNotice && page !== "integrations" && page !== "automations" && (
+        <div
           className={
             operationNotice.error
               ? "notice operation-notice"
@@ -578,8 +585,9 @@ const historyDetail =
           }
           role={operationNotice.error ? "alert" : "status"}
         >
-          {operationNotice.message}
-        </p>
+          <span>{operationNotice.message}</span>
+          <button type="button" className="notice-dismiss" onClick={() => setOperationNotice(null)}>Dismiss</button>
+        </div>
       )}
 
       <section
@@ -596,157 +604,119 @@ const historyDetail =
         />
       </section>
 
-      <section
-        className="dashboard"
-        hidden={page !== "history"}
-        aria-labelledby="dashboard-heading"
-      >
-        <div className="dashboard-heading">
-          <div>
-            <h2 id="dashboard-heading">Workflow dashboard</h2>
-            <p>Review saved workflows and their recorded outcomes.</p>
-          </div>
-
+      <section className="dashboard history-page" hidden={page !== "history"} aria-label="Workflow history">
+        <header className="management-heading">
+          <p>Review your saved requests and their recorded outcomes.</p>
           <div className="dashboard-controls">
-            <button
-              type="button"
-              onClick={refresh}
-              disabled={!currentHistory || operationBusy}
-            >
-              Refresh
-            </button>
-
-            <button
-              type="button"
-              onClick={recoverExecutions}
-              disabled={operationBusy}
-            >
-              Recover stale executions
-            </button>
+            <button type="button" onClick={refresh} disabled={operationBusy}>Refresh</button>
+            <details className="history-recovery">
+              <summary>Recovery</summary>
+              <div className="recovery-content">
+                <p className="fine">Mark stale execution claims as uncertain. This does not retry external writes.</p>
+                <button type="button" onClick={recoverExecutions} disabled={operationBusy}>Recover stale executions</button>
+              </div>
+            </details>
           </div>
-        </div>
+        </header>
 
         {!currentHistory ? (
-          <p role="status">Loading workflows…</p>
+          <div className="management-state" role="status">Loading workflows…</div>
         ) : currentHistory.error ? (
-          <p className="notice" role="alert">
-            {currentHistory.error}
-          </p>
+          <div className="management-state management-error" role="alert">
+            <p>{currentHistory.error}</p>
+            <button type="button" disabled={operationBusy} onClick={refresh}>Try again</button>
+          </div>
         ) : (
-          <div className="dashboard-grid">
-            <nav
-              className="workflow-history"
-              aria-label="Workflow history"
-            >
-              <h3>Workflow history</h3>
+          <div className="history-content">
+            <PageFilters
+              searchLabel="Search workflows on this page"
+              placeholder="Search requests..."
+              filterLabel="Workflow status"
+              search={historySearch}
+              filter={historyStatus}
+              options={workflowFilters}
+              onSearch={value => { setHistorySearch(value); setExpandedHistoryId(null); }}
+              onFilter={value => { setHistoryStatus(value); setExpandedHistoryId(null); }}
+              shown={visibleRows.length}
+              total={rows.length}
+              noun="workflows"
+              busy={operationBusy}
+            />
 
-              <PageFilters
-  searchLabel="Search workflows on this page"
-  placeholder="Request or workflow ID"
-  filterLabel="Workflow status"
-  search={historySearch}
-  filter={historyStatus}
-  options={workflowFilters}
-  onSearch={setHistorySearch}
-  onFilter={setHistoryStatus}
-  shown={visibleRows.length}
-  total={rows.length}
-  noun="workflows"
-  busy={operationBusy}
-/>
-
-              {rows.length === 0 ? (
-  <p>No workflows on this page.</p>
-) : visibleRows.length === 0 ? (
-  <p>No workflows match your filters on this page.</p>
-) : (
-  <ul className="workflow-list">
-    {visibleRows.map(row => (
-                    <li key={row.id}>
-                      <button
-                        type="button"
-                        className="workflow-row"
-                        aria-pressed={selectedId === row.id}
-                        disabled={operationBusy}
-                        onClick={() => {
-                          setDetail(null);
-                          setSelection(row.id);
-
-                          if (selectedId === row.id) {
-                            refresh();
-                          }
-                        }}
-                      >
-                        <span className="request-preview">
-                          {row.request}
-                        </span>
-
-                        <span className="row-meta">
-                          <span>
-                            {dateLabel(row.created_at)}
-                          </span>
-
-                          <StatusBadge status={row.status} />
-                        </span>
-                      </button>
-                    </li>
-                  ))}
-                </ul>
-                )}
-              <div className="pagination">
-  <button
-    type="button"
-    disabled={offset === 0 || operationBusy}
-    onClick={() => setOffset(value => value - PAGE_SIZE)}
-  >
-    Previous
-  </button>
-
-  <span className="metadata">
-    Page {offset / PAGE_SIZE + 1}
-  </span>
-
-  <button
-    type="button"
-    disabled={
-      rows.length < PAGE_SIZE ||
-      operationBusy ||
-      offset >= 10_000
-    }
-    onClick={() => setOffset(value => value + PAGE_SIZE)}
-  >
-    Next
-  </button>
-</div>
-            </nav>
-
-            {selectedId && selectedVisible ? (
-  !historyDetail ? (
-    <p role="status">Loading workflow details…</p>
-  ) : historyDetail.error ? (
-    <p className="notice" role="alert">
-      {historyDetail.error}
-    </p>
-  ) : (
-    historyDetail.data && (
-      <WorkflowDetailPanel
-        workflow={historyDetail.data}
-        busy={operationBusy}
-        runOperation={runOperation}
-      />
-    )
-  )
-) : (
-  <p>
-    {rows.length > 0
-      ? "Select a matching workflow to view details."
-      : "Select a workflow to view details."}
-  </p>
-)}
+            {rows.length === 0 ? (
+              <div className="management-state">
+                <h3>No workflows on this page.</h3>
+                <p>{offset === 0 ? "Your saved requests will appear here." : "Go to a previous page to see other requests."}</p>
+              </div>
+            ) : visibleRows.length === 0 ? (
+              <div className="management-state">
+                <h3>No workflows match your filters on this page.</h3>
+                <p>Clear the filters or try another page.</p>
+              </div>
+            ) : (
+              <div className="workflow-history history-groups">
+                {groupedRows.map(group => (
+                  <section key={group.label} className="history-group" aria-label={group.label}>
+                    <h3>{group.label}</h3>
+                    <ul className="workflow-list">
+                      {group.rows.map(row => {
+                        const expanded = expandedHistoryId === row.id && selectedId === row.id;
+                        return (
+                          <li className="history-entry" key={row.id}>
+                            <button
+                              type="button"
+                              className="workflow-row history-row"
+                              aria-expanded={expanded}
+                              aria-controls={expanded ? `history-detail-${row.id}` : undefined}
+                              disabled={operationBusy}
+                              onClick={() => {
+                                if (expanded) {
+                                  setExpandedHistoryId(null);
+                                  return;
+                                }
+                                setDetail(null);
+                                setSelection(row.id);
+                                setExpandedHistoryId(row.id);
+                                if (selectedId === row.id) refresh();
+                              }}
+                            >
+                              <span className="history-row-text">
+                                <span className="request-preview">{row.request}</span>
+                                <span className="metadata">{localTime(row.created_at)}</span>
+                              </span>
+                              <StatusBadge status={row.status} />
+                              <span className="history-view-label">{expanded ? "Hide details" : "View details"}</span>
+                            </button>
+                            {expanded && (
+                              <div id={`history-detail-${row.id}`} className="history-expanded">
+                                {!historyDetail ? (
+                                  <p role="status">Loading workflow details…</p>
+                                ) : historyDetail.error ? (
+                                  <p className="notice" role="alert">{historyDetail.error}</p>
+                                ) : historyDetail.data && (
+                                  <WorkflowDetailPanel workflow={historyDetail.data} busy={operationBusy} runOperation={runOperation} />
+                                )}
+                              </div>
+                            )}
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  </section>
+                ))}
+              </div>
+            )}
+            <div className="pagination">
+              <button type="button" disabled={offset === 0 || operationBusy}
+                onClick={() => { setExpandedHistoryId(null); setOffset(value => value - PAGE_SIZE); }}>Previous</button>
+              <span className="metadata">Page {offset / PAGE_SIZE + 1}</span>
+              <button type="button" disabled={rows.length < PAGE_SIZE || operationBusy || offset >= 10_000}
+                onClick={() => { setExpandedHistoryId(null); setOffset(value => value + PAGE_SIZE); }}>Next</button>
+            </div>
+            {rows.length > 0 && <p className="metadata page-range">Requests {offset + 1}–{offset + rows.length} loaded</p>}
           </div>
         )}
       </section>
     </>
   );
 }
-
