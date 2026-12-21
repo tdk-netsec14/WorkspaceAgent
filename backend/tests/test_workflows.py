@@ -3074,3 +3074,89 @@ def test_calendar_reschedule_workflow_owner_isolation(
 
     c.calendar_patch.assert_not_called()
 
+
+def test_calendar_listing_saved_result(calendar_reschedule_case):
+    case = calendar_reschedule_case
+
+    case.body.update(
+        request="List upcoming meetings.",
+        allow_reschedule_event=False,
+    )
+
+    case.model.side_effect = [
+        call("list_events"),
+        final(),
+    ]
+
+    saved = create(case)
+
+    assert saved["status"] == "COMPLETED"
+    assert saved["actions"] == []
+
+    listing = saved["result"]["calendar_events"]
+
+    assert listing["truncated"] is False
+    assert len(listing["events"]) == 1
+
+    event = listing["events"][0]
+
+    assert event["event_id"] == "review123"
+    assert event["title"] == "Project review"
+    assert event["status"] == "confirmed"
+    assert event["all_day"] is False
+    assert event["reschedulable"] is True
+
+    assert set(event) == {
+        "event_id",
+        "title",
+        "start",
+        "end",
+        "all_day",
+        "status",
+        "reschedulable",
+    }
+
+    response = case.client.get(f'/api/workflows/{saved["id"]}')
+
+    assert response.status_code == 200
+    assert response.json()["result"]["calendar_events"] == listing
+
+    case.calendar_patch.assert_not_called()
+    case.event.assert_not_called()
+
+
+@pytest.mark.parametrize("truncated", [False, True])
+def test_calendar_listing_saved_empty(
+    calendar_reschedule_case,
+    truncated,
+):
+    case = calendar_reschedule_case
+
+    case.body.update(
+        request="List upcoming meetings.",
+        allow_reschedule_event=False,
+    )
+
+    case.listing["items"] = []
+
+    if truncated:
+        case.listing["nextPageToken"] = "next-page"
+
+    case.model.side_effect = [
+        call("list_events"),
+        final(),
+    ]
+
+    saved = create(case)
+
+    assert saved["status"] == "COMPLETED"
+
+    assert saved["result"]["calendar_events"] == {
+        "events": [],
+        "truncated": truncated,
+    }
+
+    assert saved["actions"] == []
+
+    case.calendar_patch.assert_not_called()
+    case.event.assert_not_called()

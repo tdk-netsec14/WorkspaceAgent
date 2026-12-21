@@ -56,6 +56,10 @@ const toolLabels = new Map<string, string>([
   ["check_availability", "Check calendar availability"],
   ["propose_draft", "Propose Gmail draft"],
   ["propose_event", "Propose calendar event"],
+  ["propose_add_task", "Propose task addition"],
+  ["propose_update_task_status", "Propose task status update"],
+  ["list_events", "List calendar events"],
+  ["propose_reschedule_event", "Propose meeting reschedule"],
   ["unknown", "Unrecognized tool"],
 ]);
 
@@ -170,7 +174,104 @@ function slotTime(value: string, timezone: string): string {
     }) + " (UTC)";
   }
 }
+function CalendarResults({
+  workflow,
+}: {
+  workflow: WorkflowDetail;
+}) {
+  const listing = workflow.result?.calendar_listing;
 
+  if (!listing) return null;
+
+  const {
+    timezone,
+    calendar_list_start,
+    calendar_list_end,
+  } = workflow.manifest;
+
+  return (
+    <section
+      className="saved-calendar"
+      aria-label="Saved calendar events"
+    >
+      <div className="detail-heading">
+        <h5>Calendar events</h5>
+
+        <span className="metadata">
+          {listing.events.length} returned
+        </span>
+      </div>
+
+      {calendar_list_start && calendar_list_end && (
+        <p className="metadata">
+          {slotTime(calendar_list_start, timezone)}
+          {" to "}
+          {slotTime(calendar_list_end, timezone)}
+        </p>
+      )}
+
+      {listing.truncated && (
+        <p className="notice">
+          The listing is incomplete. Rescheduling is blocked
+          for this listing. Choose a shorter window and run
+          a new workflow.
+        </p>
+      )}
+
+      {listing.events.length === 0 ? (
+        <p>
+          {listing.truncated
+            ? "No events were returned in this incomplete listing."
+            : "No events were found in the selected window."}
+        </p>
+      ) : (
+        <ul className="calendar-result-list">
+          {listing.events.map(event => (
+            <li
+              key={event.event_id}
+              className="calendar-result"
+            >
+              <div className="detail-heading">
+                <strong>{event.title}</strong>
+
+                <span className="metadata">
+                  {event.status}
+                </span>
+              </div>
+
+              {event.all_day ? (
+                <p>
+                  All day · {event.start} to {event.end}
+                  {" "}(end date exclusive)
+                </p>
+              ) : (
+                <p>
+                  {slotTime(event.start, timezone)}
+                  {" to "}
+                  {slotTime(event.end, timezone)}
+                </p>
+              )}
+
+              <p className="metadata">
+                {listing.truncated
+                  ? "Rescheduling unavailable: incomplete listing"
+                  : event.reschedulable
+                    ? "Rescheduling candidate at lookup"
+                    : "Not eligible for rescheduling"}
+              </p>
+            </li>
+          ))}
+        </ul>
+      )}
+
+      <p className="fine">
+        Saved snapshot, not live calendar state.
+        Rescheduling requires manifest permission,
+        current backend checks and human approval.
+      </p>
+    </section>
+  );
+}
 function SavedResults({
   workflow,
 }: {
@@ -179,9 +280,11 @@ function SavedResults({
   const analysis = workflow.result?.analysis;
   const availability = workflow.result?.availability;
 
-  if (!analysis && !availability) {
-    return null;
-  }
+  if (
+  !analysis &&
+  !availability &&
+  !workflow.result?.calendar_listing
+) return null;
 
   return (
     <div className="detail-section saved-results">
@@ -250,7 +353,7 @@ function SavedResults({
           </p>
         </div>
       )}
-
+      <CalendarResults workflow={workflow} />
       <p className="fine">
         These are the latest saved results, not separate
         results for every repeated tool call.

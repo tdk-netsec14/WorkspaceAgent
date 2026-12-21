@@ -3,7 +3,14 @@ import {
   type WorkflowFields,
 } from "./workflowInput";
 
-export type TemplateCapability = "sheets" | "gmail" | "calendar";
+export type TemplateCapability =
+  | "sheets"
+  | "gmail"
+  | "calendar"
+  | "sheet_add"
+  | "sheet_update"
+  | "calendar_list"
+  | "calendar_reschedule";
 
 export interface AutomationTemplate {
   id: string;
@@ -70,6 +77,45 @@ export const automationTemplates: readonly AutomationTemplate[] = [
       "Read and analyse the permitted task spreadsheet. Summarize overdue tasks and propose a progress report draft for the permitted recipient. Check calendar availability and, if a matching slot exists, propose a project review meeting. Identify which actions require approval.",
     capabilities: ["sheets", "gmail", "calendar"],
   },
+  {
+  id: "upcoming-meetings",
+  title: "Upcoming meetings",
+  description:
+    "List meetings within a selected date range.",
+  request:
+    "List calendar events within the confirmed listing window. Summarize the meetings using the returned results and mention if the listing is incomplete.",
+  capabilities: ["calendar_list"],
+},
+
+{
+  id: "add-project-task",
+  title: "Add a project task",
+  description:
+    "Propose a task with an owner and deadline.",
+  request:
+    "Read the permitted task spreadsheet first. Propose adding the task [TASK NAME], assigned to [OWNER], due on [YYYY-MM-DD]. Do not propose an addition if the task already exists.",
+  capabilities: ["sheets", "sheet_add"],
+},
+
+{
+  id: "update-task-progress",
+  title: "Update task progress",
+  description:
+    "Propose a status change for an existing task.",
+  request:
+    "Read the permitted task spreadsheet first. Identify the exact task [TASK NAME] and propose changing its status to [Pending / In progress / Completed]. Do not propose a change if the task is missing or ambiguous.",
+  capabilities: ["sheets", "sheet_update"],
+},
+
+{
+  id: "reschedule-meeting",
+  title: "Reschedule a meeting",
+  description:
+    "Propose moving an eligible event without changing its duration.",
+  request:
+    "List events in the permitted window first. Find the exact event [MEETING TITLE] and propose moving it to [NEW DATE AND TIME]. Preserve its duration. Do not propose a change if the listing is incomplete or the meeting is ineligible.",
+  capabilities: ["calendar_list", "calendar_reschedule"],
+},
 ];
 
 export function fieldsForTemplate(
@@ -77,9 +123,28 @@ export function fieldsForTemplate(
 ): WorkflowFields {
   return {
     ...initialFields,
+
     request: template.request,
-    allowSheet: template.capabilities.includes("sheets"),
-    allowDraft: template.capabilities.includes("gmail"),
-    allowEvent: template.capabilities.includes("calendar"),
+
+    allowSheet:
+      template.capabilities.includes("sheets"),
+
+    allowDraft:
+      template.capabilities.includes("gmail"),
+
+    allowEvent:
+      template.capabilities.includes("calendar"),
+
+    allowAddTask:
+      template.capabilities.includes("sheet_add"),
+
+    allowUpdateTaskStatus:
+      template.capabilities.includes("sheet_update"),
+
+    allowListEvents:
+      template.capabilities.includes("calendar_list"),
+
+    allowRescheduleEvent:
+      template.capabilities.includes("calendar_reschedule"),
   };
 }

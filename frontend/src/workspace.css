@@ -1154,3 +1154,44 @@ details[open] > .tool-summary::after {
     overflow-y: visible;
   }
 }
+
+.saved-calendar {
+  margin-top: 14px;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: #fff;
+}
+
+.calendar-result-list {
+  list-style: none;
+  display: grid;
+  gap: 8px;
+  padding: 0;
+}
+
+.calendar-result {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 10px;
+}
+
+.calendar-result p {
+  margin: 6px 0 0;
+  font-size: 13px;
+}
+
+.optional-permission {
+  width: 100%;
+  display: grid;
+  gap: 8px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+  overflow-wrap: anywhere;
+}
+
+.optional-permission code {
+  font-size: 11px;
+}

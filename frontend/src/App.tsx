@@ -146,7 +146,21 @@ export default function App() {
       setBusy(false);
     }
   }
+function handleReconnect(sheetWrite: boolean) {
+  if (busy) return;
 
+  if (!window.confirm(
+    "Reconnect Google? Review outstanding actions first. " +
+    "A successful reconnection invalidates the previous connection generation, " +
+    "so saved workflows may need to be recreated.",
+  )) return;
+
+  location.assign(
+    sheetWrite
+      ? "/api/auth/google?sheet_write=true"
+      : "/api/auth/google",
+  );
+}
   const handleAuthFailure = useCallback((status: 401 | 403) => {
   setAccount(status === 401 ? "signed-out" : "unavailable");
 
@@ -194,10 +208,11 @@ export default function App() {
       {(user || account === "signed-out") && (
         <>
           <p>
-            WorkspaceAgent requests access to read Google Sheets,
-            check calendar availability, create Gmail drafts
-            and add calendar events.
-          </p>
+  WorkspaceAgent can read task spreadsheets, list meetings,
+  check availability, create Gmail drafts and propose
+  calendar changes. Spreadsheet write permission is optional,
+  and external writes require approval.
+</p>
 
           <p>
             Google grants broader permissions, including sending
@@ -206,11 +221,17 @@ export default function App() {
 
           <div className="controls">
             {!user?.connected && !busy && (
-              <a className="primary" href="/api/auth/google">
-                {user
-                  ? "Reconnect Google account"
-                  : "Connect Google account"}
-              </a>
+              <>
+  <a className="primary" href="/api/auth/google">
+    {user
+      ? "Reconnect Google account"
+      : "Connect Google account"}
+  </a>
+
+  <a href="/api/auth/google?sheet_write=true">
+    Connect with spreadsheet write access
+  </a>
+</>
             )}
 
             {user && (
@@ -268,7 +289,11 @@ export default function App() {
 >
   {accountPanel}
 
-  <IntegrationHub account={user} />
+  <IntegrationHub
+  account={user}
+  busy={busy}
+  onReconnect={handleReconnect}
+/>
 
   {serviceStatus}
 </div>

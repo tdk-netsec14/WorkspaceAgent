@@ -2,6 +2,9 @@ import type { Account } from "../api";
 
 const AUTH = "https://www.googleapis.com/auth/";
 
+const SHEET_READ_SCOPE = AUTH + "spreadsheets.readonly";
+const SHEET_WRITE_SCOPE = AUTH + "spreadsheets";
+
 const identityScopes = [
   "openid",
   `${AUTH}userinfo.email`,
@@ -12,18 +15,24 @@ const integrations = [
     id: "sheets",
     name: "Google Sheets",
     description:
-      "Read permitted task spreadsheets and calculate task statistics.",
-    tools: ["read_sheet", "analyse_tasks"],
-    approval: "Read-only operations",
+      "Read task spreadsheets and prepare task additions or status updates.",
+    tools: [
+      "read_sheet",
+      "analyse_tasks",
+      "propose_add_task",
+      "propose_update_task_status",
+    ],
+    approval: "Spreadsheet modifications require approval",
     scopes: [
       {
-        value: `${AUTH}spreadsheets.readonly`,
+        value: SHEET_READ_SCOPE,
         label: "Read spreadsheets",
       },
     ],
     restriction:
       "The Action Manifest limits the spreadsheet and range.",
   },
+
   {
     id: "gmail",
     name: "Gmail",
@@ -40,13 +49,19 @@ const integrations = [
     restriction:
       "Google's scope also permits sending email; WorkspaceAgent cannot send email.",
   },
+
   {
     id: "calendar",
     name: "Google Calendar",
     description:
-      "Check availability and propose events in a permitted time window.",
-    tools: ["check_availability", "propose_event"],
-    approval: "Event creation requires approval",
+      "Check availability, list meetings and propose event creation or rescheduling.",
+    tools: [
+      "check_availability",
+      "propose_event",
+      "list_events",
+      "propose_reschedule_event",
+    ],
+    approval: "Event creation and rescheduling require approval",
     scopes: [
       {
         value: `${AUTH}calendar.freebusy`,
@@ -58,18 +73,28 @@ const integrations = [
       },
     ],
     restriction:
-      "WorkspaceAgent creates approved events on the primary calendar only.",
+      "Only the primary calendar is supported. Rescheduling is limited to eligible events.",
   },
 ] as const;
 
 export default function IntegrationHub({
   account,
+  busy,
+  onReconnect,
 }: {
   account: Account;
+  busy: boolean;
+  onReconnect: (sheetWrite: boolean) => void;
 }) {
   const granted = new Set(
     account.connected ? account.granted_scopes : [],
   );
+
+  const sheetWriteGranted = granted.has(SHEET_WRITE_SCOPE);
+
+  const hasScope = (scope: string) =>
+    granted.has(scope) ||
+    (scope === SHEET_READ_SCOPE && sheetWriteGranted);
 
   const required = [
     ...identityScopes,
@@ -78,9 +103,7 @@ export default function IntegrationHub({
     ),
   ];
 
-  const missing = required.filter(
-    scope => !granted.has(scope),
-  );
+  const missing = required.filter(scope => !hasScope(scope));
 
   return (
     <section
@@ -88,10 +111,13 @@ export default function IntegrationHub({
       aria-labelledby="integration-heading"
     >
       <div className="integration-heading">
-        <h2 id="integration-heading">Workspace integrations</h2>
+        <h2 id="integration-heading">
+          Workspace integrations
+        </h2>
 
         <p>
-          Permissions reported by the server when your account was loaded.
+          Permissions reported by the server
+          when your account was loaded.
         </p>
       </div>
 
@@ -111,7 +137,7 @@ export default function IntegrationHub({
 
         <p>
           {missing.length
-            ? "The backend requires the complete scope set before starting a new workflow. Review outstanding actions before disconnecting and reconnecting your Google account."
+            ? "The backend requires the base scope set before starting a workflow. Review outstanding actions before reconnecting your Google account."
             : "The required scope set is present. Resource access, token validity and Google API availability are checked during execution."}
         </p>
 
@@ -130,15 +156,26 @@ export default function IntegrationHub({
             </ul>
           </details>
         )}
+
+        {missing.length > 0 && (
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => onReconnect(sheetWriteGranted)}
+          >
+            Reconnect required permissions
+          </button>
+        )}
       </div>
 
       <ul className="integration-grid">
         {integrations.map(integration => {
-          const count = integration.scopes.filter(
-            scope => granted.has(scope.value),
+          const count = integration.scopes.filter(scope =>
+            hasScope(scope.value),
           ).length;
 
-          const complete = count === integration.scopes.length;
+          const complete =
+            count === integration.scopes.length;
 
           return (
             <li key={integration.id}>
@@ -180,6 +217,44 @@ export default function IntegrationHub({
                   {integration.restriction}
                 </p>
 
+                {integration.id === "sheets" && (
+                  <div className="optional-permission">
+                    <h4>
+                      Optional spreadsheet write permission
+                    </h4>
+
+                    <span
+                      className={
+                        sheetWriteGranted
+                          ? "online"
+                          : "offline"
+                      }
+                    >
+                      {sheetWriteGranted
+                        ? "Granted"
+                        : "Not granted"}
+                    </span>
+
+                    <code>{SHEET_WRITE_SCOPE}</code>
+
+                    <p className="fine">
+                      Needed only to add tasks or update task
+                      statuses. Google scope does not replace
+                      workflow permission or action approval.
+                    </p>
+
+                    {!sheetWriteGranted && (
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => onReconnect(true)}
+                      >
+                        Reconnect with spreadsheet write access
+                      </button>
+                    )}
+                  </div>
+                )}
+
                 <details className="integration-scope-details">
                   <summary>
                     OAuth scopes ({count}/{integration.scopes.length})
@@ -192,14 +267,16 @@ export default function IntegrationHub({
 
                         <span
                           className={
-                            granted.has(scope.value)
+                            hasScope(scope.value)
                               ? "online"
                               : "offline"
                           }
                         >
                           {granted.has(scope.value)
                             ? "Granted"
-                            : "Missing"}
+                            : hasScope(scope.value)
+                              ? "Covered by write scope"
+                              : "Missing"}
                         </span>
 
                         <code>{scope.value}</code>

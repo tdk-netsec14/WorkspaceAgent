@@ -118,6 +118,13 @@ export function buildReview(
   timezone: string,
 ): WorkflowReview {
   const request = fields.request.trim();
+  if (
+  /\[(?:TASK NAME|OWNER|YYYY-MM-DD|Pending \/ In progress \/ Completed|MEETING TITLE|NEW DATE AND TIME)\]/.test(request)
+) {
+  throw new Error(
+    "Replace all template placeholders with your own values before reviewing.",
+  );
+}
 
   if (!request || request.length > 2000) {
     throw new Error(

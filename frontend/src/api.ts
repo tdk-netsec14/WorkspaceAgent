@@ -1,6 +1,6 @@
 import type {
   ActionManifest, ActionView, Analysis, AuditEvent, ExecutionStep,
-  Slot, WorkflowDetail, WorkflowRequest, WorkflowResult, WorkflowSummary, ApprovalInboxItem,
+  Slot, WorkflowDetail, WorkflowRequest, WorkflowResult, WorkflowSummary, ApprovalInboxItem, CalendarListing,
 } from "./types";
 
 export interface Account {
@@ -108,11 +108,62 @@ function isStep(v: unknown): v is ExecutionStep {
     oneOf(v.status, ["OK", "PENDING", "BLOCKED", "FAILED"]) &&
     nullableText(v.reason_code) && count(v.latency_ms);
 }
+function isCalendarListing(
+  v: unknown,
+): v is CalendarListing {
+  if (
+    !object(v) ||
+    typeof v.truncated !== "boolean" ||
+    !Array.isArray(v.events) ||
+    v.events.length > 25
+  ) return false;
+
+  const ids = new Set<string>();
+
+  return v.events.every(event => {
+    if (
+      !object(event) ||
+      !text(event.event_id) ||
+      !/^[A-Za-z0-9_-]{1,1024}$/.test(event.event_id) ||
+      ids.has(event.event_id) ||
+      !text(event.title) ||
+      !event.title.trim() ||
+      event.title.length > 120 ||
+      !oneOf(event.status, ["confirmed", "tentative"]) ||
+      typeof event.all_day !== "boolean" ||
+      typeof event.reschedulable !== "boolean" ||
+      !text(event.start) ||
+      !text(event.end)
+    ) return false;
+
+    ids.add(event.event_id);
+
+    if (event.all_day) {
+      return (
+        !event.reschedulable &&
+        isDateOnly(event.start) &&
+        isDateOnly(event.end) &&
+        event.start < event.end
+      );
+    }
+
+    return (
+      dateTime(event.start) &&
+      dateTime(event.end) &&
+      /(?:Z|[+-]\d{2}:\d{2})$/.test(event.start) &&
+      /(?:Z|[+-]\d{2}:\d{2})$/.test(event.end) &&
+      Date.parse(event.start) < Date.parse(event.end) &&
+      (!event.reschedulable || event.status === "confirmed")
+    );
+  });
+}
 
 function isResult(v: unknown): v is WorkflowResult {
   return object(v) &&
     (v.message === undefined || nullableText(v.message)) &&
     (v.analysis == null || isAnalysis(v.analysis)) &&
+    (v.calendar_listing == null ||
+  isCalendarListing(v.calendar_listing)) &&
     (v.availability == null || (
       object(v.availability) &&
       (v.availability.slot === null || isSlot(v.availability.slot))
@@ -132,7 +183,7 @@ const taskStatuses = [
   "Completed",
 ];
 
-function isTaskDate(value: unknown): boolean {
+function isDateOnly(value: unknown): boolean {
   if (
     !text(value) ||
     !/^\d{4}-\d{2}-\d{2}$/.test(value)
@@ -154,7 +205,7 @@ function isTaskFields(
     text(p.owner) &&
     p.owner.trim().length > 0 &&
     p.owner.length <= 100 &&
-    isTaskDate(p.due_date) &&
+    isDateOnly(p.due_date) &&
     oneOf(p.status, taskStatuses)
   );
 }
@@ -288,6 +339,8 @@ function isDetail(v: unknown): v is WorkflowDetail {
   return object(v) &&
     isManifest(v.manifest) &&
     (v.result === null || isResult(v.result)) &&
+    (!v.result?.calendar_listing ||
+  v.manifest.allowed_tools.includes("list_events")) &&
     Array.isArray(v.actions) && v.actions.every(isAction) &&
     Array.isArray(v.audit_events) && v.audit_events.every(isAudit) &&
     typeof v.audit_events_truncated === "boolean" &&

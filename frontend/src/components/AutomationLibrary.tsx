@@ -8,6 +8,10 @@ const capabilityLabels: Record<TemplateCapability, string> = {
   sheets: "Sheets",
   gmail: "Gmail",
   calendar: "Calendar",
+  sheet_add: "Add tasks · approval",
+  sheet_update: "Update status · approval",
+  calendar_list: "List meetings",
+  calendar_reschedule: "Reschedule · approval",
 };
 
 interface Props {
@@ -34,9 +38,9 @@ export default function AutomationLibrary({
         <h2 id="automation-heading">Automation templates</h2>
 
         <p>
-          Choose a reusable request, configure its resources
-          and review permissions before each run.
-        </p>
+  Choose a reusable request, replace any placeholders,
+  configure resources and review permissions before each run.
+</p>
       </div>
 
       {message && (

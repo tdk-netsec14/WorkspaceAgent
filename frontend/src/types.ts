@@ -76,7 +76,20 @@ export interface Slot {
   start: string;
   end: string;
 }
+export interface ListedCalendarEvent {
+  event_id: string;
+  title: string;
+  start: string;
+  end: string;
+  all_day: boolean;
+  status: "confirmed" | "tentative";
+  reschedulable: boolean;
+}
 
+export interface CalendarListing {
+  events: ListedCalendarEvent[];
+  truncated: boolean;
+}
 export interface ExecutionStep {
   tool: ToolName | "unknown";
   status: "OK" | "BLOCKED" | "FAILED" | "PENDING";
@@ -89,6 +102,7 @@ export interface WorkflowResult {
   message?: string | null;
   analysis?: Analysis | null;
   availability?: { slot: Slot | null } | null;
+  calendar_listing?: CalendarListing | null;
   steps?: ExecutionStep[];
   action_ids?: string[];
   model_calls?: number;
