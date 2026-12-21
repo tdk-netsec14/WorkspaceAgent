@@ -3160,3 +3160,137 @@ def test_calendar_listing_saved_empty(
 
     case.calendar_patch.assert_not_called()
     case.event.assert_not_called()
+
+
+def test_reviewer_access_multi_user_isolation(
+    case,
+    postgres_sessions,
+    monkeypatch,
+):
+    settings = main.app.dependency_overrides[get_settings]()
+
+    monkeypatch.setattr(
+        settings,
+        "reviewer_access_enabled",
+        True,
+    )
+
+    # Create an owner workflow with a pending draft.
+    workflow, action = propose(case)
+
+    owner_session = case.client.cookies.get(auth.SESSION_COOKIE)
+    owner_csrf = case.client.cookies.get(auth.CSRF_COOKIE)
+
+    reviewer_id = uuid4()
+    reviewer_email = "independent-reviewer@gmail.com"
+
+    reviewer_token = google.generate_token()
+    reviewer_csrf = google.generate_token()
+
+    with postgres_sessions.begin() as db:
+        db.add(
+            User(
+                id=reviewer_id,
+                google_sub=str(reviewer_id),
+                email=reviewer_email,
+            )
+        )
+        db.flush()
+
+        db.add(
+            Session(
+                user_id=reviewer_id,
+                token_hash=google.hash_token(reviewer_token),
+                csrf_hash=google.hash_token(reviewer_csrf),
+                expires_at=utc_now() + timedelta(hours=1),
+            )
+        )
+
+        db.add(
+            Integration(
+                user_id=reviewer_id,
+                generation=uuid4(),
+                encrypted_tokens="reviewer-test-token",
+                granted_scopes=list(google.GOOGLE_SCOPES),
+                is_active=True,
+            )
+        )
+
+    # Switch to the independent reviewer account.
+    case.client.cookies.set(
+        auth.SESSION_COOKIE,
+        reviewer_token,
+    )
+
+    case.client.cookies.set(
+        auth.CSRF_COOKIE,
+        reviewer_csrf,
+    )
+
+    case.headers["X-CSRF-Token"] = reviewer_csrf
+
+    # Confirm the reviewer has a valid, independent session.
+    account = case.client.get("/api/me")
+
+    assert account.status_code == 200
+    assert account.json()["email"] == reviewer_email
+    assert account.json()["connected"] is True
+
+    # Owner workflows must not appear in reviewer history.
+    response = case.client.get("/api/workflows")
+
+    assert response.status_code == 200
+    assert response.json() == []
+
+    # Direct access using a known workflow ID must fail.
+    response = case.client.get(f'/api/workflows/{workflow["id"]}')
+
+    assert response.status_code == 404
+
+    # Owner approvals must not leak into the reviewer inbox.
+    response = case.client.get("/api/actions/pending")
+
+    assert response.status_code == 200
+    assert response.json() == []
+
+    # Even valid identifiers and payload hashes
+    # cannot authorize another user's action.
+    assert decide(case, action).status_code == 404
+    assert decide(case, action, "reject").status_code == 404
+
+    case.draft.assert_not_called()
+
+    # Disabling reviewer access must deny the reviewer session.
+    monkeypatch.setattr(
+        settings,
+        "reviewer_access_enabled",
+        False,
+    )
+
+    assert case.client.get("/api/me").status_code == 403
+
+    # Restore the original owner session.
+    case.client.cookies.set(
+        auth.SESSION_COOKIE,
+        owner_session,
+    )
+
+    case.client.cookies.set(
+        auth.CSRF_COOKIE,
+        owner_csrf,
+    )
+
+    case.headers["X-CSRF-Token"] = owner_csrf
+
+    response = case.client.get(f'/api/workflows/{workflow["id"]}')
+
+    assert response.status_code == 200
+
+    saved_actions = response.json()["actions"]
+
+    assert any(
+        item["id"] == action["id"] and item["status"] == "PENDING"
+        for item in saved_actions
+    )
+
+    case.draft.assert_not_called()
