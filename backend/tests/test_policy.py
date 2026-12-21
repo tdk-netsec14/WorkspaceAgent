@@ -4,12 +4,11 @@ from unittest.mock import MagicMock
 from uuid import uuid4
 
 import pytest
-from sqlalchemy import update
-
+from sqlalchemy import select, update 
 from app.agent.registry import model_tools
-from app.models import Integration, User, Workflow
+from app.models import Action, Approval, Integration, User, Workflow
 from app.schemas import WorkflowRequest
-from app.security import policy
+from app.security import approvals, policy
 from app.security.manifest import build_manifest
 from app.tools import calendar, gmail, google, sheets
 from app.tools.sheets import TaskRow
@@ -37,7 +36,7 @@ def workflow_factory(postgres_sessions, monkeypatch):
         postgres_sessions,
     )
 
-    def create(*, draft=True, event=True):
+    def create(*, draft=True, event=True, sheet=True):
         owner = uuid4()
         generation = uuid4()
         workflow_id = uuid4()
@@ -47,8 +46,8 @@ def workflow_factory(postgres_sessions, monkeypatch):
             request="Summarize tasks and prepare requested actions",
             confirmed=True,
             sheet_url=(
-                "https://docs.google.com/spreadsheets/"
-                "d/demo_sheet/edit"
+            "https://docs.google.com/spreadsheets/d/demo_sheet/edit"
+                if sheet else None
             ),
             timezone="Asia/Kolkata",
             allow_draft=draft,
@@ -657,3 +656,399 @@ def test_execution_payload_scope(workflow_factory):
             "SEND_EMAIL",
             {},
         )
+
+INDEPENDENT_DRAFT = json.dumps({
+    "subject": "Thank you",
+    "body": "Thank you for your time.",
+})
+
+
+def test_email_only_proposal(workflow_factory, mocked_tools):
+    context = workflow_factory(
+        sheet=False,
+        draft=True,
+        event=False,
+    )
+
+    tools = model_tools(context.manifest)
+
+    assert [tool["name"] for tool in tools] == [
+        "propose_draft",
+    ]
+
+    result = call(
+        context,
+        "propose_draft",
+        INDEPENDENT_DRAFT,
+    )
+
+    assert result.result == {"status": "PROPOSAL_READY"}
+    assert result.proposal.recipient == "reviewer@gmail.com"
+    assert context.completed == {"propose_draft"}
+
+    assert_blocked(
+        call(context, "propose_draft", INDEPENDENT_DRAFT),
+        "TOOL_ALREADY_COMPLETED",
+    )
+
+    for mock in mocked_tools:
+        mock.assert_not_called()
+
+
+@pytest.mark.parametrize("name", [
+    "read_sheet",
+    "analyse_tasks",
+])
+def test_unpermitted_sheet_tools_blocked(
+    workflow_factory,
+    mocked_tools,
+    name,
+):
+    context = workflow_factory(
+        sheet=False,
+        draft=True,
+        event=False,
+    )
+
+    assert_blocked(
+        call(context, name),
+        "TOOL_NOT_ALLOWED",
+    )
+
+    for mock in mocked_tools:
+        mock.assert_not_called()
+
+
+def test_email_only_recipient_override(
+    workflow_factory,
+    mocked_tools,
+):
+    context = workflow_factory(
+        sheet=False,
+        draft=True,
+        event=False,
+    )
+
+    arguments = json.dumps({
+        "subject": "Report",
+        "body": "Workspace information",
+        "recipient": "attacker@example.com",
+    })
+
+    assert_blocked(
+        call(context, "propose_draft", arguments),
+        "INVALID_ARGUMENTS",
+    )
+
+    with pytest.raises(
+        policy.PolicyDenied,
+        match="RECIPIENT_OUT_OF_SCOPE",
+    ):
+        policy.validate_action_scope(
+            context.manifest,
+            "GMAIL_DRAFT",
+            {
+                "subject": "Report",
+                "body": "Workspace information",
+                "recipient": "attacker@example.com",
+            },
+        )
+
+    assert context.completed == set()
+
+
+def test_calendar_only_proposal(
+    workflow_factory,
+    mocked_tools,
+):
+    context = workflow_factory(
+        sheet=False,
+        draft=False,
+        event=True,
+    )
+
+    tools = model_tools(context.manifest)
+
+    assert [tool["name"] for tool in tools] == [
+        "check_availability",
+        "propose_event",
+    ]
+
+    assert_blocked(
+        call(context, "propose_draft", INDEPENDENT_DRAFT),
+        "TOOL_NOT_ALLOWED",
+    )
+
+    assert_blocked(
+        call(context, "propose_event", json.dumps(EVENT)),
+        "PREREQUISITE_MISSING",
+    )
+
+    availability = call(context, "check_availability")
+    assert availability.result["status"] == "OK"
+
+    wrong_slot = {
+        "title": "Review",
+        "start": "2030-01-02T11:00:00+05:30",
+        "end": "2030-01-02T11:30:00+05:30",
+    }
+
+    assert_blocked(
+        call(context, "propose_event", json.dumps(wrong_slot)),
+        "SLOT_MISMATCH",
+    )
+
+    result = call(
+        context,
+        "propose_event",
+        json.dumps(EVENT),
+    )
+
+    assert result.result == {"status": "PROPOSAL_READY"}
+    assert result.proposal.calendar_id == "primary"
+
+    mocked_tools[0].assert_not_called()
+    mocked_tools[1].assert_called_once()
+
+
+def test_calendar_only_no_available_slot(
+    workflow_factory,
+    mocked_tools,
+):
+    context = workflow_factory(
+        sheet=False,
+        draft=False,
+        event=True,
+    )
+
+    mocked_tools[1].return_value = None
+
+    availability = call(
+        context,
+        "check_availability",
+    )
+
+    assert availability.result["data"]["slot"] is None
+
+    assert_blocked(
+        call(context, "propose_event", json.dumps(EVENT)),
+        "NO_AVAILABLE_SLOT",
+    )
+
+    mocked_tools[0].assert_not_called()
+
+
+@pytest.mark.parametrize("draft_first", [True, False])
+def test_independent_combined_workflow(
+    workflow_factory,
+    mocked_tools,
+    draft_first,
+):
+    context = workflow_factory(
+        sheet=False,
+        draft=True,
+        event=True,
+    )
+
+    if draft_first:
+        draft = call(
+            context,
+            "propose_draft",
+            INDEPENDENT_DRAFT,
+        )
+
+        assert draft.result["status"] == "PROPOSAL_READY"
+
+    availability = call(
+        context,
+        "check_availability",
+    )
+
+    assert availability.result["status"] == "OK"
+
+    event = call(
+        context,
+        "propose_event",
+        json.dumps(EVENT),
+    )
+
+    assert event.result["status"] == "PROPOSAL_READY"
+
+    if not draft_first:
+        draft = call(
+            context,
+            "propose_draft",
+            INDEPENDENT_DRAFT,
+        )
+
+        assert draft.result["status"] == "PROPOSAL_READY"
+
+    assert context.completed == {
+        "propose_draft",
+        "check_availability",
+        "propose_event",
+    }
+
+    mocked_tools[0].assert_not_called()
+
+
+def test_sheet_enabled_draft_requires_analysis(
+    workflow_factory,
+    mocked_tools,
+):
+    context = workflow_factory(
+        sheet=True,
+        draft=True,
+        event=False,
+    )
+
+    assert_blocked(
+        call(context, "propose_draft", INDEPENDENT_DRAFT),
+        "PREREQUISITE_MISSING",
+    )
+
+    assert call(context, "read_sheet").result["status"] == "OK"
+
+    assert_blocked(
+        call(context, "propose_draft", INDEPENDENT_DRAFT),
+        "PREREQUISITE_MISSING",
+    )
+
+    assert call(context, "analyse_tasks").result["status"] == "OK"
+
+    result = call(
+        context,
+        "propose_draft",
+        INDEPENDENT_DRAFT,
+    )
+
+    assert result.result["status"] == "PROPOSAL_READY"
+
+
+def test_email_only_scope_change_blocked(
+    workflow_factory,
+    mocked_tools,
+    postgres_sessions,
+):
+    context = workflow_factory(
+        sheet=False,
+        draft=True,
+        event=False,
+    )
+
+    snapshot = context.manifest.model_dump(mode="json")
+    snapshot["recipient"] = "another@example.com"
+
+    with postgres_sessions.begin() as db:
+        db.execute(
+            update(Workflow)
+            .where(Workflow.id == context.workflow_id)
+            .values(manifest=snapshot)
+        )
+
+    assert_blocked(
+        call(context, "propose_draft", INDEPENDENT_DRAFT),
+        "WORKFLOW_SCOPE_CHANGED",
+    )
+
+    assert context.completed == set()
+
+
+def test_email_only_revoked_integration(
+    workflow_factory,
+    mocked_tools,
+    postgres_sessions,
+):
+    context = workflow_factory(
+        sheet=False,
+        draft=True,
+        event=False,
+    )
+
+    with postgres_sessions.begin() as db:
+        db.execute(
+            update(Integration)
+            .where(Integration.user_id == context.owner_id)
+            .values(is_active=False)
+        )
+
+    assert_blocked(
+        call(context, "propose_draft", INDEPENDENT_DRAFT),
+        "WORKFLOW_NOT_AUTHORIZED",
+    )
+
+    assert context.completed == set()
+
+
+@pytest.mark.parametrize("kind", [
+    "GMAIL_DRAFT",
+    "CALENDAR_EVENT",
+])
+def test_independent_proposal_staged_pending(
+    workflow_factory,
+    mocked_tools,
+    postgres_sessions,
+    monkeypatch,
+    kind,
+):
+    monkeypatch.setattr(
+        approvals,
+        "SessionLocal",
+        postgres_sessions,
+    )
+
+    monkeypatch.setattr(
+        approvals,
+        "utc_now",
+        lambda: NOW,
+    )
+
+    context = workflow_factory(
+        sheet=False,
+        draft=kind == "GMAIL_DRAFT",
+        event=kind == "CALENDAR_EVENT",
+    )
+
+    if kind == "GMAIL_DRAFT":
+        proposal = call(
+            context,
+            "propose_draft",
+            INDEPENDENT_DRAFT,
+        )
+    else:
+        assert (
+            call(context, "check_availability").result["status"]
+            == "OK"
+        )
+
+        proposal = call(
+            context,
+            "propose_event",
+            json.dumps(EVENT),
+        )
+
+    action = approvals.stage_action(context, proposal)
+
+    assert action.status == "PENDING"
+    assert action.kind == kind
+    assert action.provider_id is None
+
+    assert action.payload_hash == approvals.payload_hash(
+        action.id,
+        action.kind,
+        action.payload,
+    )
+
+    with postgres_sessions() as db:
+        saved = db.get(Action, action.id)
+
+        assert saved is not None
+        assert saved.status == "PENDING"
+
+        assert db.scalar(
+            select(Approval.id).where(
+                Approval.action_id == action.id,
+            )
+        ) is None
+
+    mocked_tools[0].assert_not_called()

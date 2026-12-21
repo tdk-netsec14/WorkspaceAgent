@@ -162,11 +162,16 @@ def run_workflow(workflow_id: UUID, owner_id: UUID) -> Workflow:
 
             if not calls:
                 message = response.output_text.strip()
-                if message:
+
+                if message and not result["steps"]:
+                    result["message"] = "No workspace tools were executed."
+                    stop_reason = "NO_TOOL_EXECUTED"
+                elif message:
                     result["message"] = message[:4000]
                     stop_reason = "COMPLETED"
                 else:
                     stop_reason = "EMPTY_MODEL_RESPONSE"
+
                 break
 
             if len(calls) != 1:
@@ -208,6 +213,8 @@ def run_workflow(workflow_id: UUID, owner_id: UUID) -> Workflow:
                     result["analysis"] = output["data"]
                 elif call.name == "check_availability":
                     result["availability"] = output["data"]
+                elif call.name == "list_events":
+                    result["calendar_events"] = output["data"]
 
             result["steps"].append({
                 "tool": tool_name,

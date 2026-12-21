@@ -1,6 +1,6 @@
 import type {
   ActionManifest, ActionView, Analysis, AuditEvent, ExecutionStep,
-  Slot, WorkflowDetail, WorkflowRequest, WorkflowResult, WorkflowSummary,
+  Slot, WorkflowDetail, WorkflowRequest, WorkflowResult, WorkflowSummary, ApprovalInboxItem, CalendarListing,
 } from "./types";
 
 export interface Account {
@@ -49,6 +49,10 @@ const tools = [
   "check_availability",
   "propose_draft",
   "propose_event",
+  "propose_add_task",
+  "propose_update_task_status",
+  "list_events",
+  "propose_reschedule_event",
 ];
 
 function isAccount(v: unknown): v is Account {
@@ -69,13 +73,18 @@ function isSummary(v: unknown): v is WorkflowSummary {
 function isManifest(v: unknown): v is ActionManifest {
   return object(v) && Array.isArray(v.allowed_tools) &&
     v.allowed_tools.every(tool => oneOf(tool, tools)) &&
-    text(v.sheet_id) && text(v.sheet_range) &&
+    nullableText(v.sheet_id) && nullableText(v.sheet_range) &&
     nullableText(v.recipient) &&
     (v.calendar_id === null || v.calendar_id === "primary") &&
     text(v.timezone) &&
     (v.window_start === null || dateTime(v.window_start)) &&
     (v.window_end === null || dateTime(v.window_end)) &&
-    (v.duration_minutes === null || count(v.duration_minutes));
+    (v.duration_minutes === null || count(v.duration_minutes)) &&
+(v.allowed_tools.includes("list_events")
+  ? dateTime(v.calendar_list_start) &&
+    dateTime(v.calendar_list_end)
+  : v.calendar_list_start == null &&
+    v.calendar_list_end == null);
 }
 
 function isSlot(v: unknown): v is Slot {
@@ -99,11 +108,62 @@ function isStep(v: unknown): v is ExecutionStep {
     oneOf(v.status, ["OK", "PENDING", "BLOCKED", "FAILED"]) &&
     nullableText(v.reason_code) && count(v.latency_ms);
 }
+function isCalendarListing(
+  v: unknown,
+): v is CalendarListing {
+  if (
+    !object(v) ||
+    typeof v.truncated !== "boolean" ||
+    !Array.isArray(v.events) ||
+    v.events.length > 25
+  ) return false;
+
+  const ids = new Set<string>();
+
+  return v.events.every(event => {
+    if (
+      !object(event) ||
+      !text(event.event_id) ||
+      !/^[A-Za-z0-9_-]{1,1024}$/.test(event.event_id) ||
+      ids.has(event.event_id) ||
+      !text(event.title) ||
+      !event.title.trim() ||
+      event.title.length > 120 ||
+      !oneOf(event.status, ["confirmed", "tentative"]) ||
+      typeof event.all_day !== "boolean" ||
+      typeof event.reschedulable !== "boolean" ||
+      !text(event.start) ||
+      !text(event.end)
+    ) return false;
+
+    ids.add(event.event_id);
+
+    if (event.all_day) {
+      return (
+        !event.reschedulable &&
+        isDateOnly(event.start) &&
+        isDateOnly(event.end) &&
+        event.start < event.end
+      );
+    }
+
+    return (
+      dateTime(event.start) &&
+      dateTime(event.end) &&
+      /(?:Z|[+-]\d{2}:\d{2})$/.test(event.start) &&
+      /(?:Z|[+-]\d{2}:\d{2})$/.test(event.end) &&
+      Date.parse(event.start) < Date.parse(event.end) &&
+      (!event.reschedulable || event.status === "confirmed")
+    );
+  });
+}
 
 function isResult(v: unknown): v is WorkflowResult {
   return object(v) &&
     (v.message === undefined || nullableText(v.message)) &&
     (v.analysis == null || isAnalysis(v.analysis)) &&
+    (v.calendar_listing == null ||
+  isCalendarListing(v.calendar_listing)) &&
     (v.availability == null || (
       object(v.availability) &&
       (v.availability.slot === null || isSlot(v.availability.slot))
@@ -117,13 +177,59 @@ function isResult(v: unknown): v is WorkflowResult {
     (v.model_calls === undefined || count(v.model_calls)) &&
     (v.stop_reason === undefined || nullableText(v.stop_reason));
 }
+const taskStatuses = [
+  "Pending",
+  "In progress",
+  "Completed",
+];
 
+function isDateOnly(value: unknown): boolean {
+  if (
+    !text(value) ||
+    !/^\d{4}-\d{2}-\d{2}$/.test(value)
+  ) return false;
+
+  const date = new Date(value + "T00:00:00Z");
+
+  return Number.isFinite(date.getTime()) &&
+    date.toISOString().slice(0, 10) === value;
+}
+
+function isTaskFields(
+  p: Record<string, unknown>,
+): boolean {
+  return (
+    text(p.task) &&
+    p.task.trim().length > 0 &&
+    p.task.length <= 200 &&
+    text(p.owner) &&
+    p.owner.trim().length > 0 &&
+    p.owner.length <= 100 &&
+    isDateOnly(p.due_date) &&
+    oneOf(p.status, taskStatuses)
+  );
+}
+
+function isSheetId(value: unknown): boolean {
+  return text(value) &&
+    /^[A-Za-z0-9_-]{1,128}$/.test(value);
+}
 function isAction(v: unknown): v is ActionView {
-  if (!object(v) || !uuid(v.id) || !uuid(v.workflow_id) ||
-    !text(v.payload_hash) || !/^[0-9a-f]{64}$/.test(v.payload_hash) ||
+  if (
+    !object(v) ||
+    !uuid(v.id) ||
+    !uuid(v.workflow_id) ||
+    !text(v.payload_hash) ||
+    !/^[0-9a-f]{64}$/.test(v.payload_hash) ||
     !oneOf(v.status, [
-      "PENDING", "EXECUTING", "SUCCEEDED", "REJECTED",
-      "EXPIRED", "FAILED", "STALE", "UNKNOWN",
+      "PENDING",
+      "EXECUTING",
+      "SUCCEEDED",
+      "REJECTED",
+      "EXPIRED",
+      "FAILED",
+      "STALE",
+      "UNKNOWN",
     ]) ||
     !dateTime(v.expires_at) ||
     !dateTime(v.created_at) ||
@@ -132,19 +238,81 @@ function isAction(v: unknown): v is ActionView {
     !(v.reconciled_at === null || dateTime(v.reconciled_at)) ||
     !nullableText(v.provider_id) ||
     !nullableText(v.error_code) ||
-    !object(v.payload)) {
+    !object(v.payload)
+  ) {
     return false;
   }
 
   const p = v.payload;
 
   if (v.kind === "GMAIL_DRAFT") {
-    return text(p.recipient) && text(p.subject) && text(p.body);
+    return text(p.recipient) &&
+      text(p.subject) &&
+      text(p.body);
   }
 
-  return v.kind === "CALENDAR_EVENT" && text(p.title) &&
-    p.calendar_id === "primary" && text(p.timezone) &&
-    dateTime(p.start) && dateTime(p.end);
+  if (v.kind === "CALENDAR_EVENT") {
+    return text(p.title) &&
+      p.calendar_id === "primary" &&
+      text(p.timezone) &&
+      dateTime(p.start) &&
+      dateTime(p.end);
+  }
+
+  if (v.kind === "SHEET_ADD_TASK") {
+    return isSheetId(p.sheet_id) &&
+      isTaskFields(p) &&
+      p.status === "Pending";
+  }
+
+  if (v.kind === "SHEET_UPDATE_STATUS") {
+    return isSheetId(p.sheet_id) &&
+      count(p.row_number) &&
+      p.row_number >= 2 &&
+      p.row_number <= 51 &&
+      object(p.previous) &&
+      isTaskFields(p.previous) &&
+      oneOf(p.new_status, taskStatuses) &&
+      p.previous.status !== p.new_status;
+  }
+
+  if (v.kind === "CALENDAR_RESCHEDULE") {
+    if (
+      p.calendar_id !== "primary" ||
+      !text(p.title) ||
+      !p.title.trim() ||
+      p.title.length > 120 ||
+      !text(p.timezone) ||
+      !p.timezone.trim() ||
+      !text(p.event_id) ||
+      !/^[A-Za-z0-9_-]{1,1024}$/.test(p.event_id) ||
+      !text(p.etag) ||
+      !/^"[\x21\x23-\x7E]+"$/.test(p.etag) ||
+      p.etag.length > 256 ||
+      !dateTime(p.old_start) ||
+      !dateTime(p.old_end) ||
+      !dateTime(p.start) ||
+      !dateTime(p.end)
+    ) {
+      return false;
+    }
+
+    const oldDuration =
+      Date.parse(p.old_end) - Date.parse(p.old_start);
+
+    const newDuration =
+      Date.parse(p.end) - Date.parse(p.start);
+
+    return (
+      oldDuration >= 15 * 60_000 &&
+      oldDuration <= 120 * 60_000 &&
+      oldDuration % 60_000 === 0 &&
+      newDuration === oldDuration &&
+      Date.parse(p.start) !== Date.parse(p.old_start)
+    );
+  }
+
+  return false;
 }
 
 function isAudit(v: unknown): v is AuditEvent {
@@ -157,10 +325,22 @@ function isAudit(v: unknown): v is AuditEvent {
     (v.details.status === undefined || text(v.details.status));
 }
 
+function isApprovalInboxItem(
+  v: unknown,
+): v is ApprovalInboxItem {
+  return object(v) &&
+    isAction(v.action) &&
+    isSummary(v.workflow) &&
+    v.action.status === "PENDING" &&
+    v.action.workflow_id === v.workflow.id;
+}
+
 function isDetail(v: unknown): v is WorkflowDetail {
   return object(v) &&
     isManifest(v.manifest) &&
     (v.result === null || isResult(v.result)) &&
+    (!v.result?.calendar_listing ||
+  v.manifest.allowed_tools.includes("list_events")) &&
     Array.isArray(v.actions) && v.actions.every(isAction) &&
     Array.isArray(v.audit_events) && v.audit_events.every(isAudit) &&
     typeof v.audit_events_truncated === "boolean" &&
@@ -355,6 +535,23 @@ export async function listWorkflows(
   return data as WorkflowSummary[];
 }
 
+export async function listPendingActions(
+  limit = 10,
+  offset = 0,
+  signal?: AbortSignal,
+): Promise<ApprovalInboxItem[]> {
+  const data = await request(
+    `/api/actions/pending?limit=${limit}&offset=${offset}`,
+    { signal },
+  );
+
+  if (!Array.isArray(data) || !data.every(isApprovalInboxItem)) {
+    throw new ApiError(0, "INVALID_RESPONSE");
+  }
+
+  return data;
+}
+
 export async function getWorkflow(
   id: string,
   signal?: AbortSignal,
@@ -370,9 +567,9 @@ export async function getWorkflow(
 
 export async function createWorkflow(body: WorkflowRequest) {
   return validated(
-    await request("/api/workflows", {
+    await request("/api/workflows?background=true", {
       body,
-      timeoutMs: 120_000,
+      timeoutMs: 10_000,
     }),
     isDetail,
   );
@@ -449,3 +646,4 @@ export async function recoverActions(): Promise<number> {
 
   return data.recovered;
 }
+

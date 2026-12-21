@@ -100,6 +100,7 @@ def callback_result(
 def google_login(
     db: DBSession = Depends(get_db),
     settings: Settings = Depends(get_settings),
+    sheet_write: bool = False,
 ):
     state = generate_token()
     browser_token = generate_token()
@@ -107,12 +108,15 @@ def google_login(
     verifier = generate_code_verifier()
 
     try:
+        scope_options = {"sheet_write": True} if sheet_write else {}
+
         authorization_url = build_authorization_url(
-            settings,
-            state=state,
-            nonce=nonce,
-            code_verifier=verifier,
-        )
+        settings,
+        state=state,
+        nonce=nonce,
+        code_verifier=verifier,
+        **scope_options,
+)
 
     except OAuthError:
         raise HTTPException(

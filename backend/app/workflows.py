@@ -1,7 +1,16 @@
+import logging
 from datetime import timedelta
 from uuid import UUID, uuid4
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
+from fastapi import (
+    APIRouter,
+    BackgroundTasks,
+    Depends,
+    HTTPException,
+    Query,
+    Request,
+    Response,
+)
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.routing import APIRoute
@@ -16,18 +25,19 @@ from app.models import (
 )
 from app.schemas import (
     ActionView, ApprovalRequest, AuditView, ManualReconciliationRequest,
-    WorkflowDetail, WorkflowRequest, WorkflowSummary,
+    WorkflowDetail, WorkflowRequest, WorkflowSummary, ApprovalInboxItem,
 )
 from app.security import approvals
 from app.security.audit import record_event
 from app.security.manifest import build_manifest
-from app.tools.google import GOOGLE_SCOPES
+from app.tools.google import has_google_scopes
+from app.agent.registry import REGISTRY
 
 
 WORKFLOW_STALE_AFTER = timedelta(minutes=5)
 MAX_STARTS_PER_MINUTE = 5
 AUDIT_LIMIT = 200
-
+logger = logging.getLogger(__name__)
 
 class PrivateRoute(APIRoute):
     def get_route_handler(self):
@@ -116,8 +126,18 @@ def _create(auth: AuthContext, body: WorkflowRequest) -> tuple[UUID, bool]:
 
         if existing is not None:
             # Compare the original scope even when its calendar window has elapsed.
+            starts = [
+                value
+                for value in (
+                body.window_start,
+                body.calendar_list_start,
+                )
+                if value is not None
+]
+
             snapshot = build_manifest(
-                body, now=body.window_start,
+                body,
+                now=min(starts, default=None),
             ).model_dump(mode="json")
 
             if existing.request != body.request or existing.manifest != snapshot:
@@ -142,12 +162,17 @@ def _create(auth: AuthContext, body: WorkflowRequest) -> tuple[UUID, bool]:
 
         scopes = integration.granted_scopes
 
-        if (
-            not isinstance(scopes, list)
-            or not all(isinstance(scope, str) for scope in scopes)
-            or not set(GOOGLE_SCOPES).issubset(scopes)
-        ):
+        if not has_google_scopes(
+        scopes,
+            require_sheet_write=manifest.requires_sheet_write,
+            ):
             raise _error(409, "MISSING_GOOGLE_SCOPES")
+
+        if any(
+            name not in REGISTRY
+            for name in manifest.allowed_tools
+        ):
+            raise _error(409, "CAPABILITY_NOT_READY")
 
         if db.scalar(select(Workflow.id).where(
             Workflow.owner_id == auth.user_id,
@@ -214,24 +239,56 @@ def _detail(owner_id: UUID, workflow_id: UUID) -> WorkflowDetail:
         )
 
 
-@router.post("/workflows", response_model=WorkflowDetail, status_code=201)
+def _run_in_background(workflow_id: UUID, owner_id: UUID) -> None:
+    try:
+        runner.run_workflow(workflow_id, owner_id)
+    except Exception:
+        # No automatic retry: the saved state remains available for recovery.
+        logger.error(
+            "Background workflow could not finish; inspect saved state."
+        )
+
+
+@router.post(
+    "/workflows",
+    response_model=WorkflowDetail,
+    status_code=201,
+    responses={
+        200: {"model": WorkflowDetail},
+        202: {"model": WorkflowDetail},
+    },
+)
 def create_workflow(
     body: WorkflowRequest,
     response: Response,
+    background_tasks: BackgroundTasks,
     auth: AuthContext = Depends(require_csrf),
+    background: bool = Query(False),
 ):
     workflow_id, created = _create(auth, body)
 
-    if created:
-        try:
-            runner.run_workflow(workflow_id, auth.user_id)
-        except runner.RunnerError as exc:
-            raise _error(503, str(exc)) from None
-    else:
+    if not created:
         response.status_code = 200
+        return _detail(auth.user_id, workflow_id)
+
+    if background:
+        detail = _detail(auth.user_id, workflow_id)
+
+        background_tasks.add_task(
+            _run_in_background,
+            workflow_id,
+            auth.user_id,
+        )
+
+        response.status_code = 202
+        return detail
+
+    try:
+        runner.run_workflow(workflow_id, auth.user_id)
+    except runner.RunnerError as exc:
+        raise _error(503, str(exc)) from None
 
     return _detail(auth.user_id, workflow_id)
-
 
 @router.get("/workflows", response_model=list[WorkflowSummary])
 def list_workflows(
@@ -299,7 +356,35 @@ def _action_result(operation, auth, action_id, body) -> ActionView:
     except approvals.ApprovalError as exc:
         raise _error(exc.status_code, exc.code) from None
 
+@router.get("/actions/pending", response_model=list[ApprovalInboxItem])
+def list_pending_actions(
+    auth: AuthContext = Depends(require_session),
+    limit: int = Query(10, ge=1, le=50),
+    offset: int = Query(0, ge=0, le=10_000),
+):
+    with SessionLocal() as db:
+        rows = db.execute(
+            select(Action, Workflow)
+            .join(Workflow, Action.workflow_id == Workflow.id)
+            .where(
+                Action.owner_id == auth.user_id,
+                Workflow.owner_id == auth.user_id,
+                Action.status == "PENDING",
+                Action.expires_at > utc_now(),
+            )
+            .order_by(Action.expires_at, Action.id)
+            .offset(offset)
+            .limit(limit)
+        ).all()
 
+        return [
+            ApprovalInboxItem(
+                action=ActionView.model_validate(action),
+                workflow=WorkflowSummary.model_validate(workflow),
+            )
+            for action, workflow in rows
+        ]
+    
 @router.post("/actions/{action_id}/approve", response_model=ActionView)
 def approve_action(
     action_id: UUID,

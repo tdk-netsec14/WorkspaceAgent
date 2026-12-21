@@ -182,11 +182,18 @@ class Action(Base):
             name="fk_actions_workflow_owner",
         ),
         UniqueConstraint(
-            "workflow_id", "kind",
+            "workflow_id",
+            "kind",
             name="uq_actions_workflow_kind",
         ),
         CheckConstraint(
-            "kind IN ('GMAIL_DRAFT', 'CALENDAR_EVENT')",
+            "kind IN ("
+            "'GMAIL_DRAFT', "
+            "'CALENDAR_EVENT', "
+            "'SHEET_ADD_TASK', "
+            "'SHEET_UPDATE_STATUS', "
+            "'CALENDAR_RESCHEDULE'"
+            ")",
             name="ck_actions_kind",
         ),
         CheckConstraint(
