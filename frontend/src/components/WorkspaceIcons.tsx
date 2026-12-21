@@ -52,3 +52,30 @@ export function ProductIcon({
     </svg>
   );
 }
+
+export type NavigationIconName =
+  | "workspace" | "automations" | "approvals" | "history"
+  | "integrations" | "add" | "menu" | "close";
+
+export function NavigationIcon({
+  name, size = 20, className,
+}: IconProps & { name: NavigationIconName }) {
+  const paths: Record<NavigationIconName, string> = {
+    workspace: "M21 11.5a8.5 8.5 0 0 1-8.5 8.5H4l2-4.2a8.5 8.5 0 1 1 15-4.3Z",
+    automations: "M13 2 4 14h7l-1 8 10-12h-7l1-8Z",
+    approvals: "M9 3H5a1 1 0 0 0-1 1v16a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1V4a1 1 0 0 0-1-1h-4M9 3h6v4H9ZM8 13l3 3 5-5",
+    history: "M3 12a9 9 0 1 1 2.7 6.4M3 4v8h8M12 7v5l3 2",
+    integrations: "M4 8h3V6a3 3 0 0 1 6 0v2h7v6h-2a3 3 0 1 0 0 6h2v1H4v-6h2a3 3 0 0 0 0-6H4Z",
+    add: "M12 5v14M5 12h14",
+    menu: "M4 6h16M4 12h16M4 18h16",
+    close: "m6 6 12 12M18 6 6 18",
+  };
+
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none"
+      stroke="currentColor" strokeWidth="1.7" strokeLinecap="round"
+      strokeLinejoin="round" aria-hidden="true" className={className}>
+      <path d={paths[name]} />
+    </svg>
+  );
+}

@@ -1,6 +1,6 @@
 import PageFilters from "./PageFilters";
 import AgentRun from "./AgentRun";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useImperativeHandle, useRef, useState, type Ref } from "react";
 import ApprovalInbox from "./ApprovalInbox";
 import ActionReview, {
   operationError,
@@ -21,6 +21,7 @@ import {
   errorMessage,
   getWorkflow,
   listWorkflows,
+  listPendingActions,
   recoverActions,
 } from "../api";
 
@@ -31,6 +32,8 @@ import type {
 
 const PAGE_SIZE = 20;
 const POLL_INTERVAL_MS = 1500;
+const BADGE_REFRESH_MS = 30_000;
+const BADGE_LIMIT = 50;
 
 const workflowFilters = [
   { value: "all", label: "All statuses" },
@@ -134,7 +137,13 @@ function WorkflowDetailPanel({
   );
 }
 
+export interface WorkflowDashboardHandle {
+  startNewRequest: () => void;
+}
+
 interface Props {
+  dashboardRef: Ref<WorkflowDashboardHandle>;
+  onPendingCountChange: (count: number | null) => void;
   page: WorkspacePage;
   onOpenHistory: () => void;
   onOpenWorkspace: () => void;
@@ -142,6 +151,8 @@ interface Props {
 }
 
 export default function WorkflowDashboard({
+  dashboardRef,
+  onPendingCountChange,
   page,
   onOpenHistory,
   onOpenWorkspace,
@@ -150,7 +161,8 @@ export default function WorkflowDashboard({
   const formRef = useRef<WorkflowFormHandle>(null);
 const [templateNotice, setTemplateNotice] = useState("");
   const [workspaceRun, setWorkspaceRun] =
-  useState<{ id: string; request: string } | null>(null);
+  useState<{ id: string; request: string; finished: boolean } | null>(null);
+  const [requestNotice, setRequestNotice] = useState("");
   
   const [offset, setOffset] = useState(0);
   const [revision, setRevision] = useState(0);
@@ -224,6 +236,44 @@ const historyDetail =
 ].join(":");
 
   useEffect(() => {
+    let controller: AbortController | undefined;
+
+    async function loadPendingCount() {
+      controller?.abort();
+      const current = new AbortController();
+      controller = current;
+
+      try {
+        const proposals = await listPendingActions(BADGE_LIMIT, 0, current.signal);
+        if (!current.signal.aborted) {
+          onPendingCountChange(proposals.length);
+        }
+      } catch (error) {
+        if (current.signal.aborted) return;
+        onPendingCountChange(null);
+        if (error instanceof ApiError && (error.status === 401 || error.status === 403)) {
+          onAuthFailure(error.status);
+        }
+      }
+    }
+
+    function refreshVisibleCount() {
+      if (document.visibilityState === "visible") void loadPendingCount();
+    }
+
+    onPendingCountChange(null);
+    void loadPendingCount();
+    const timer = window.setInterval(refreshVisibleCount, BADGE_REFRESH_MS);
+    document.addEventListener("visibilitychange", refreshVisibleCount);
+
+    return () => {
+      controller?.abort();
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", refreshVisibleCount);
+    };
+  }, [inboxRefreshKey, onPendingCountChange, onAuthFailure]);
+
+  useEffect(() => {
     const controller = new AbortController();
 
     listWorkflows(PAGE_SIZE, offset, controller.signal)
@@ -281,12 +331,21 @@ const historyDetail =
             key: detailKey,
             error: "Unexpected workflow response.",
           });
+          setWorkspaceRun(previous => previous?.id === workflowId
+            ? { ...previous, finished: false }
+            : previous);
           return;
         }
 
         setDetail({
           key: detailKey,
           data,
+        });
+        setWorkspaceRun(previous => {
+          const finished = data.status !== "RUNNING";
+          return previous?.id === workflowId && previous.finished !== finished
+            ? { ...previous, finished }
+            : previous;
         });
 
         setHistory(previous =>
@@ -326,6 +385,9 @@ const historyDetail =
             errorMessage(error) +
             " Live updates paused. Use Refresh to resume.",
         });
+        setWorkspaceRun(previous => previous?.id === workflowId
+          ? { ...previous, finished: false }
+          : previous);
       }
     }
 
@@ -425,9 +487,11 @@ const historyDetail =
 
    function handleCreated(workflow: WorkflowDetail) {
     setTemplateNotice("");
+    setRequestNotice("");
   setWorkspaceRun({
     id: workflow.id,
     request: workflow.request,
+    finished: false,
   });
 
   setSelection(workflow.id);
@@ -435,9 +499,33 @@ const historyDetail =
   refreshLatest();
 }
 
+  function startNewRequest() {
+    onOpenWorkspace();
+
+    if (operationInFlight.current) {
+      setRequestNotice("An action is being saved. Wait for its recorded outcome before starting another request.");
+      return;
+    }
+    if (workspaceRun && !workspaceRun.finished) {
+      setRequestNotice("Your current request is still open. Wait for it to finish or refresh its saved status.");
+      return;
+    }
+
+    // Only close a verified finished run. The mounted form retains any draft,
+    // reviewed manifest or uncertain submission when no saved run is open.
+    setWorkspaceRun(null);
+    setTemplateNotice("");
+    setRequestNotice("");
+  }
+
+  useImperativeHandle(dashboardRef, () => ({ startNewRequest }));
+
   return (
     <>
       <div hidden={page !== "workspace"}>
+        {requestNotice && (
+          <p className="notice shell-request-notice" role="status">{requestNotice}</p>
+        )}
   <div hidden={workspaceRun !== null}>
     <WorkflowForm
   formRef={formRef}
@@ -462,10 +550,7 @@ const historyDetail =
   refreshLatest();
   onOpenHistory();
 }}
-      onNewRequest={() => {
-  setWorkspaceRun(null);
-  setTemplateNotice("");
-}}
+      onNewRequest={startNewRequest}
     />
   )}
 </div>

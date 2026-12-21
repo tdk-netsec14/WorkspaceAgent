@@ -3,8 +3,8 @@ import IntegrationHub from "./components/IntegrationHub";
 import WorkspaceShell, {
   type WorkspacePage,
 } from "./components/WorkspaceShell";
-import { useCallback, useEffect, useState } from "react";
-import WorkflowDashboard from "./components/WorkflowDashboard";
+import { useCallback, useEffect, useRef, useState } from "react";
+import WorkflowDashboard, { type WorkflowDashboardHandle } from "./components/WorkflowDashboard";
 import {
   checkService,
   disconnect,
@@ -42,6 +42,8 @@ function Service({
 
 export default function App() {
   const [page, setPage] = useState<WorkspacePage>("workspace");
+  const dashboardRef = useRef<WorkflowDashboardHandle>(null);
+  const [pendingCount, setPendingCount] = useState<number | null>(null);
   const [account, setAccount] = useState<State>("checking");
   const [busy, setBusy] = useState(false);
   const [backend, setBackend] = useState<boolean>();
@@ -197,6 +199,8 @@ export default function App() {
     <WorkspaceShell
       page={page}
       onNavigate={setPage}
+      onNewRequest={() => dashboardRef.current?.startNewRequest()}
+      pendingCount={pendingCount}
       email={user.email}
       disabled={busy}
     >
@@ -253,6 +257,8 @@ export default function App() {
 
       {!busy && (
         <WorkflowDashboard
+          dashboardRef={dashboardRef}
+          onPendingCountChange={setPendingCount}
           page={page}
           onOpenHistory={() => setPage("history")}
           onOpenWorkspace={() => setPage("workspace")}
