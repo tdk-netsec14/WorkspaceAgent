@@ -874,3 +874,163 @@ details[open] > .tool-summary::after {
     grid-template-columns: minmax(0, 1fr);
   }
 }
+/* Integration hub */
+
+.integration-hub {
+  max-width: 1160px;
+}
+
+.integration-hub .connected-account,
+.integration-hub aside {
+  max-width: none;
+}
+
+.integration-library {
+  margin: 0 0 16px;
+  padding: clamp(16px, 3vw, 24px);
+}
+
+.integration-heading h2 {
+  margin: 0 0 6px;
+  font-size: 23px;
+  letter-spacing: -0.5px;
+}
+
+.integration-heading p {
+  margin: 0;
+  font-size: 14px;
+}
+
+.integration-summary {
+  margin-top: 18px;
+  padding: 14px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  font-size: 14px;
+}
+
+.integration-summary p {
+  margin: 5px 0 0;
+  font-size: 13px;
+}
+
+.integration-complete {
+  background: #edf7f3;
+  border-color: #c8e4d8;
+  color: #166534;
+}
+
+.integration-incomplete {
+  background: #fffbeb;
+  border-color: #e8d6b7;
+  color: #92400e;
+}
+
+.integration-grid {
+  display: grid;
+  grid-template-columns: repeat(
+    auto-fit,
+    minmax(min(100%, 260px), 1fr)
+  );
+  gap: 14px;
+  padding: 0;
+  margin: 20px 0 0;
+  list-style: none;
+}
+
+.integration-grid > li {
+  min-width: 0;
+}
+
+.integration-card {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 12px;
+  height: 100%;
+  min-width: 0;
+  padding: 16px;
+  border: 1px solid var(--line);
+  border-top: 3px solid var(--integration-color);
+  border-radius: 10px;
+  background: #f8fafb;
+}
+
+.integration-sheets {
+  --integration-color: #188038;
+}
+
+.integration-gmail {
+  --integration-color: #c5221f;
+}
+
+.integration-calendar {
+  --integration-color: #1967d2;
+}
+
+.integration-card h3,
+.integration-card h4,
+.integration-card p {
+  margin: 0;
+}
+
+.integration-card h3 {
+  font-size: 17px;
+}
+
+.integration-card h4 {
+  font-size: 13px;
+  margin-bottom: 8px;
+}
+
+.integration-card p {
+  font-size: 13px;
+}
+
+.integration-card .permissions {
+  gap: 6px;
+}
+
+.integration-card .integration-approval {
+  color: #233744;
+  font-weight: 600;
+}
+
+.integration-scope-details {
+  width: 100%;
+  margin-top: auto;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+}
+
+.integration-hub summary {
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.integration-summary details {
+  margin-top: 10px;
+}
+
+.integration-scope-list,
+.missing-scope-list {
+  display: grid;
+  gap: 10px;
+  padding: 0;
+  margin: 10px 0 0;
+  list-style: none;
+}
+
+.integration-scope-list li {
+  display: grid;
+  gap: 4px;
+  font-size: 12px;
+}
+
+.integration-scope-list code,
+.missing-scope-list code {
+  color: var(--muted);
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
