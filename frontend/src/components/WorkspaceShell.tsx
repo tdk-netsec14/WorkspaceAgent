@@ -37,6 +37,9 @@ export default function WorkspaceShell({
 
   return (
     <div className="app-shell">
+        <a className="skip-link" href="#workspace-main">
+  Skip to main content
+</a>
       <div className="app-sidebar">
         <div className="workspace-brand">
           <svg
@@ -79,7 +82,11 @@ export default function WorkspaceShell({
         </div>
       </div>
 
-      <main className="app-main">
+      <main
+  id="workspace-main"
+  className="app-main"
+  tabIndex={-1}
+>
         <header className="app-topbar">
           <h1>{title}</h1>
 
@@ -90,7 +97,9 @@ export default function WorkspaceShell({
             >
               {email.charAt(0).toUpperCase()}
             </span>
-            <span className="account-address">{email}</span>
+            <span className="account-address" title={email}>
+  {email}
+</span>
           </div>
         </header>
 
