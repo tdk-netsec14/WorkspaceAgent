@@ -173,13 +173,18 @@ def decrypt_tokens(
     except (InvalidToken, ValueError, TypeError):
         raise OAuthError("TOKEN_DECRYPTION_FAILED") from None
 
+
 def check_google_settings(settings: Settings) -> None:
-    if not all((
-        settings.google_client_id,
-        settings.google_client_secret.get_secret_value(),
-        settings.demo_allowed_email,
-        settings.google_redirect_uri,
-    )):
+    if not all(
+        (
+            settings.google_client_id,
+            settings.google_client_secret.get_secret_value(),
+            settings.google_redirect_uri,
+        )
+    ):
+        raise OAuthError("GOOGLE_NOT_CONFIGURED")
+
+    if not settings.reviewer_access_enabled and not settings.demo_allowed_email.strip():
         raise OAuthError("GOOGLE_NOT_CONFIGURED")
 
     get_cipher(settings)
@@ -318,7 +323,7 @@ def exchange_google_code(
     ):
         raise OAuthError("UNSUPPORTED_GOOGLE_ACCOUNT")
 
-    if email != settings.demo_allowed_email.strip().casefold():
+    if not settings.is_account_allowed(email):
         raise OAuthError("ACCOUNT_NOT_ALLOWED")
 
     expires_in = tokens.get("expires_in")

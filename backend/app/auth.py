@@ -458,11 +458,8 @@ def require_session(
             401, "Authentication required"
         )
 
-    allowed_email = settings.demo_allowed_email.strip().casefold()
-
-    if allowed_email and row.email.strip().casefold() != allowed_email:
+    if not settings.is_account_allowed(row.email):
         raise auth_error(403, "Account not allowed")
-
     return AuthContext(
         user_id=row.user_id,
         session_id=row.session_id,
