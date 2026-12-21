@@ -1,88 +1,10 @@
-/* Shared light theme */
-
-:root {
-  color-scheme: light;
-  background: #f4f6f8;
-  color: #172b36;
-  --accent: #0d766e;
-  --muted: #526475;
-  --line: #dbe3e8;
-}
-
-body {
-  min-width: 0;
-}
-
-section, aside {
-  background: #fff;
-  border-radius: 12px;
-}
-
-section {
-  box-shadow: 0 2px 8px #172b3606;
-}
-
-h1, h2, h3, h4 {
-  color: inherit;
-}
-
-.email, .detail-request {
-  color: #172b36;
-}
-
-.notice, .trace-reason {
-  color: #92400e;
-}
-
-button {
-  color: #233744;
-  background: #fff;
-  border-color: #cad5dd;
-}
-
-button:hover {
-  background: #eef3f5;
-}
-
-button:disabled {
-  cursor: not-allowed;
-}
-
-.primary {
-  background: var(--accent);
-  color: #fff;
-}
-
-.primary:hover {
-  background: #095c55;
-}
-
-:focus-visible {
-  outline: 2px solid #0d766e;
-  outline-offset: 3px;
-}
-
-.online, .trace-success {
-  color: #166534;
-}
-
-.offline, .trace-danger {
-  color: #b91c1c;
-}
-
-.checking, .trace-warning {
-  color: #92400e;
-}
-
-.trace-neutral {
-  color: #526475;
-}
+/* Workspace components. Shared tokens and base controls are in styles.css. */
 
 /* Application shell */
 
 .app-shell {
   display: grid;
-  grid-template-columns: 244px minmax(0, 1fr);
+  grid-template-columns: var(--sidebar-width) minmax(0, 1fr);
   min-height: 100vh;
 }
 
@@ -93,24 +15,26 @@ button:disabled {
   display: flex;
   flex-direction: column;
   gap: 32px;
-  padding: 28px 18px 20px;
-  background: #18242c;
-  color: #ecf3f4;
+  padding: 24px 16px 16px;
+  border-right: 1px solid var(--line);
+  background: var(--stone);
+  color: var(--ink);
 }
 
 .workspace-brand {
   display: flex;
   align-items: center;
   gap: 9px;
+  font-family: var(--font-display);
   font-size: 17px;
-  font-weight: 700;
-  letter-spacing: -0.5px;
+  font-weight: 400;
+  letter-spacing: -0.25px;
   padding: 0 6px;
 }
 
 .workspace-brand svg {
   flex: 0 0 auto;
-  stroke: #5eead4;
+  stroke: var(--ink);
 }
 
 .workspace-nav {
@@ -120,46 +44,47 @@ button:disabled {
 
 .workspace-nav button {
   border: 1px solid transparent;
+  justify-content: flex-start;
   text-align: left;
   background: transparent;
-  color: #c6d2d9;
+  color: var(--muted);
   padding: 11px 14px;
   font-size: 14px;
   font-weight: 500;
 }
 
 .workspace-nav button:hover {
-  background: #263841;
-  color: #fff;
+  background: var(--surface-muted);
+  color: var(--ink);
 }
 
 .workspace-nav button[aria-current="page"] {
-  background: #24413e;
-  border-color: #36524e;
-  color: #a7f3dc;
-  font-weight: 650;
+  background: var(--surface-high);
+  border-color: var(--line);
+  color: var(--ink);
+  font-weight: 600;
 }
 
 .app-sidebar :focus-visible {
-  outline-color: #99f6e4;
+  outline-color: var(--accent);
 }
 
 .sidebar-connection {
   margin-top: auto;
-  border-top: 1px solid #354750;
+  border-top: 1px solid var(--line);
   padding: 18px 8px 0;
   display: flex;
   gap: 9px;
   align-items: center;
   font-size: 12px;
-  color: #c6d2d9;
+  color: var(--muted);
 }
 
 .connection-dot {
   width: 8px;
   height: 8px;
   border-radius: 50%;
-  background: #5eead4;
+  background: var(--accent);
   flex-shrink: 0;
 }
 
@@ -175,14 +100,14 @@ button:disabled {
   padding: 17px clamp(18px, 3vw, 36px);
   min-height: 72px;
   border-bottom: 1px solid var(--line);
-  background: #fff;
+  background: var(--surface);
   letter-spacing: normal;
 }
 
 .app-topbar h1 {
   margin: 0;
-  font-size: 23px;
-  letter-spacing: -0.6px;
+  font-size: 24px;
+  letter-spacing: 0;
 }
 
 .topbar-account {
@@ -202,8 +127,8 @@ button:disabled {
   height: 34px;
   flex-shrink: 0;
   border-radius: 50%;
-  background: #e0eeec;
-  color: #0b625b;
+  background: var(--surface-high);
+  color: var(--accent);
   font-weight: 700;
 }
 
@@ -215,7 +140,7 @@ button:disabled {
 }
 
 .app-content {
-  max-width: 1440px;
+  max-width: var(--page-width);
   margin: 0 auto;
   padding: clamp(16px, 3vw, 36px);
 }
@@ -231,11 +156,12 @@ button:disabled {
 }
 
 .app-content .workflow-form {
-  max-width: 860px;
+  max-width: var(--workspace-width);
+  margin-inline: auto;
 }
 
 .app-content .connected-account {
-  max-width: 860px;
+  max-width: var(--workspace-width);
   padding: 24px;
 }
 
@@ -245,96 +171,13 @@ button:disabled {
 }
 
 .app-content aside {
-  max-width: 860px;
+  max-width: var(--workspace-width);
 }
 
 .approvals-page .approval-inbox {
   border-top: 0;
   padding-top: 0;
   margin-top: 0;
-}
-
-/* Existing workflow components */
-
-.workflow-row,
-.metrics > div,
-.action-list li,
-.action-review,
-.trace-step,
-.audit-record {
-  background: #f8fafb;
-}
-
-.workflow-row[aria-pressed="true"] {
-  background: #e7f3f0;
-  border-color: var(--accent);
-}
-
-.workflow-row:hover {
-  background: #eff3f5;
-}
-
-.form-field input,
-.form-field textarea,
-.audit-filter select {
-  background: #fff;
-  color: #172b36;
-}
-
-.form-field input::placeholder,
-.form-field textarea::placeholder {
-  color: #64748b;
-}
-
-.permissions li {
-  color: #0b625b;
-  background: #e6f2ef;
-}
-
-.payload-body {
-  background: #fff;
-}
-
-.reject-button {
-  color: #b91c1c;
-  border-color: #e5b2b2;
-}
-
-.status-completed,
-.status-succeeded {
-  color: #166534;
-  background: #dcfce7;
-}
-
-.status-running,
-.status-executing {
-  color: #075985;
-  background: #e0f2fe;
-}
-
-.status-pending,
-.status-partial,
-.status-unknown {
-  color: #92400e;
-  background: #fef3c7;
-}
-
-.status-failed,
-.status-expired,
-.status-stale {
-  color: #991b1b;
-  background: #fee2e2;
-}
-
-.status-rejected,
-.status-interrupted {
-  color: #475569;
-  background: #e2e8f0;
-}
-
-.execution-timeline {
-  background: transparent;
-  box-shadow: none;
 }
 
 /* Responsive layout */
@@ -360,6 +203,8 @@ button:disabled {
   .app-sidebar {
     position: static;
     height: auto;
+    border-right: 0;
+    border-bottom: 1px solid var(--line);
     gap: 16px;
     padding: 16px;
   }
@@ -458,11 +303,11 @@ button:disabled {
   border: 1px solid var(--line);
   border-radius: 10px;
   cursor: pointer;
-  background: #fff;
+  background: var(--surface);
 }
 
 .capability-option[data-selected="true"] {
-  background: #e7f3f0;
+  background: var(--mint-wash);
   border-color: var(--accent);
 }
 
@@ -502,8 +347,8 @@ button:disabled {
 /* Conversational execution result */
 
 .agent-run {
-  max-width: 860px;
-  margin: 0 0 16px;
+  max-width: var(--workspace-width);
+  margin: 0 auto 16px;
   padding: clamp(16px, 3vw, 28px);
 }
 
@@ -527,28 +372,28 @@ button:disabled {
   max-width: 90%;
   margin: 20px 0 20px auto;
   padding: 12px 16px;
-  background: #e7f3f0;
-  border: 1px solid #c6e3dc;
-  border-radius: 14px 14px 4px 14px;
+  background: var(--stone);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
 }
 
 .user-message p {
   margin: 0;
-  color: #172b36;
+  color: var(--ink);
 }
 
 .agent-message {
-  background: #f8fafb;
+  background: var(--surface);
   border: 1px solid var(--line);
-  border-radius: 4px 14px 14px 14px;
+  border-radius: var(--radius-lg);
   padding: 18px;
 }
 
 .approval-reminder {
-  border-left: 3px solid #d97706;
-  background: #fffbeb;
+  border-left: 3px solid var(--warning);
+  background: var(--warning-bg);
   padding: 10px 12px;
-  color: #92400e;
+  color: var(--warning);
   font-size: 14px;
 }
 
@@ -578,7 +423,7 @@ button:disabled {
 .execution-timeline .tool-step {
   position: relative;
   padding: 0;
-  background: #fff;
+  background: var(--surface);
 }
 
 .tool-step::before {
@@ -589,25 +434,25 @@ button:disabled {
   width: 10px;
   height: 10px;
   border-radius: 50%;
-  background: #64748b;
-  border: 2px solid #f4f6f8;
+  background: var(--muted);
+  border: 2px solid var(--surface);
 }
 
 .tool-step[data-status="OK"]::before {
-  background: #16a34a;
+  background: var(--success);
 }
 
 .tool-step[data-status="PENDING"]::before,
 .tool-step[data-status="BLOCKED"]::before {
-  background: #d97706;
+  background: var(--warning);
 }
 
 .tool-step[data-status="FAILED"]::before {
-  background: #b91c1c;
+  background: var(--danger);
 }
 
 .tool-step[data-status="RUNNING"]::before {
-  background: #2563eb;
+  background: var(--info);
 }
 
 .tool-summary {
@@ -641,7 +486,7 @@ details[open] > .tool-summary::after {
 }
 
 .tool-summary:hover {
-  background: #f1f5f5;
+  background: var(--surface-hover);
   border-radius: 8px;
 }
 
@@ -679,8 +524,8 @@ details[open] > .tool-summary::after {
 }
 
 .trace-live {
-  color: #075985;
-  background: #e0f2fe;
+  color: var(--info);
+  background: var(--info-bg);
 }
 
 /* Saved tool results */
@@ -692,7 +537,7 @@ details[open] > .tool-summary::after {
 .saved-availability {
   border: 1px solid var(--line);
   border-radius: 8px;
-  background: #fff;
+  background: var(--surface);
   padding: 12px;
 }
 
@@ -724,7 +569,7 @@ details[open] > .tool-summary::after {
   padding: 10px 12px;
   border: 1px solid var(--line);
   border-radius: 8px;
-  background: #fff;
+  background: var(--surface);
 }
 
 @media (max-width: 480px) {
@@ -748,7 +593,7 @@ details[open] > .tool-summary::after {
 
 .automation-library {
   margin: 0 0 16px;
-  max-width: 1160px;
+  max-width: var(--page-width);
   padding: clamp(16px, 3vw, 28px);
 }
 
@@ -783,7 +628,7 @@ details[open] > .tool-summary::after {
   border: 1px solid var(--line);
   border-radius: 12px;
   padding: 18px;
-  background: #f8fafb;
+  background: var(--stone);
 }
 
 .automation-card h3 {
@@ -816,8 +661,8 @@ details[open] > .tool-summary::after {
   justify-content: space-between;
   flex-wrap: wrap;
   gap: 12px;
-  border: 1px solid #e8d6b7;
-  background: #fffbeb;
+  border: 1px solid var(--line);
+  background: var(--warning-bg);
   padding: 12px;
   margin-top: 20px;
   border-radius: 8px;
@@ -834,7 +679,7 @@ details[open] > .tool-summary::after {
   margin: 16px 0;
   border: 1px solid var(--line);
   border-radius: 10px;
-  background: #fff;
+  background: var(--surface);
 }
 
 .inline-manifest > summary {
@@ -862,7 +707,7 @@ details[open] > .tool-summary::after {
 }
 
 .inline-action-list .action-review {
-  background: #fff;
+  background: var(--surface);
 }
 
 .inline-action-list .action-review .controls {
@@ -877,7 +722,7 @@ details[open] > .tool-summary::after {
 /* Integration hub */
 
 .integration-hub {
-  max-width: 1160px;
+  max-width: var(--page-width);
 }
 
 .integration-hub .connected-account,
@@ -915,15 +760,15 @@ details[open] > .tool-summary::after {
 }
 
 .integration-complete {
-  background: #edf7f3;
-  border-color: #c8e4d8;
-  color: #166534;
+  background: var(--success-bg);
+  border-color: var(--line);
+  color: var(--success);
 }
 
 .integration-incomplete {
-  background: #fffbeb;
-  border-color: #e8d6b7;
-  color: #92400e;
+  background: var(--warning-bg);
+  border-color: var(--line);
+  color: var(--warning);
 }
 
 .integration-grid {
@@ -951,9 +796,8 @@ details[open] > .tool-summary::after {
   min-width: 0;
   padding: 16px;
   border: 1px solid var(--line);
-  border-top: 3px solid var(--integration-color);
   border-radius: 10px;
-  background: #f8fafb;
+  background: var(--stone);
 }
 
 .integration-sheets {
@@ -992,7 +836,7 @@ details[open] > .tool-summary::after {
 }
 
 .integration-card .integration-approval {
-  color: #233744;
+  color: var(--ink);
   font-weight: 600;
 }
 
@@ -1041,7 +885,7 @@ details[open] > .tool-summary::after {
   padding: 12px;
   border: 1px solid var(--line);
   border-radius: 10px;
-  background: #f8fafb;
+  background: var(--stone);
 }
 
 .page-filter-fields {
@@ -1059,7 +903,7 @@ details[open] > .tool-summary::after {
   min-width: 0;
   font-size: 12px;
   font-weight: 600;
-  color: #233744;
+  color: var(--ink);
 }
 
 .page-filter-fields input,
@@ -1069,8 +913,8 @@ details[open] > .tool-summary::after {
   padding: 9px 10px;
   border: 1px solid var(--line);
   border-radius: 7px;
-  background: #fff;
-  color: #172b36;
+  background: var(--surface);
+  color: var(--ink);
   font: inherit;
   font-weight: 400;
 }
@@ -1129,8 +973,8 @@ details[open] > .tool-summary::after {
   transform: translateY(-200%);
   padding: 10px 14px;
   border-radius: 8px;
-  background: var(--accent);
-  color: #fff;
+  background: var(--ink);
+  color: var(--mint);
   font-size: 14px;
   font-weight: 600;
   text-decoration: none;
@@ -1160,7 +1004,7 @@ details[open] > .tool-summary::after {
   padding: 12px;
   border: 1px solid var(--line);
   border-radius: 8px;
-  background: #fff;
+  background: var(--surface);
 }
 
 .calendar-result-list {
