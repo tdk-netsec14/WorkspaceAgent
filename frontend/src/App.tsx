@@ -1,3 +1,4 @@
+import LandingPage, { ConnectionScreen } from "./components/LandingPage";
 import IntegrationHub from "./components/IntegrationHub";
 import WorkspaceShell, {
   type WorkspacePage,
@@ -40,8 +41,7 @@ function Service({
 }
 
 export default function App() {
-  const [page, setPage] =
-  useState<WorkspacePage>("workspace");
+  const [page, setPage] = useState<WorkspacePage>("workspace");
   const [account, setAccount] = useState<State>("checking");
   const [busy, setBusy] = useState(false);
   const [backend, setBackend] = useState<boolean>();
@@ -146,187 +146,119 @@ export default function App() {
       setBusy(false);
     }
   }
-function handleReconnect(sheetWrite: boolean) {
-  if (busy) return;
+  function handleReconnect(sheetWrite: boolean) {
+    if (busy) return;
 
-  if (!window.confirm(
-    "Reconnect Google? Review outstanding actions first. " +
-    "A successful reconnection invalidates the previous connection generation, " +
-    "so saved workflows may need to be recreated.",
-  )) return;
+    if (!window.confirm(
+      "Reconnect Google? Review outstanding actions first. " +
+      "A successful reconnection invalidates the previous connection generation, " +
+      "so saved workflows may need to be recreated.",
+    )) return;
 
-  location.assign(
-    sheetWrite
-      ? "/api/auth/google?sheet_write=true"
-      : "/api/auth/google",
-  );
-}
+    location.assign(
+      sheetWrite ? "/api/auth/google?sheet_write=true" : "/api/auth/google",
+    );
+  }
+
   const handleAuthFailure = useCallback((status: 401 | 403) => {
-  setAccount(status === 401 ? "signed-out" : "unavailable");
-
-  setNotice(status === 401
-    ? "Your session expired. Sign in again."
-    : "Security check failed. Refresh the page.");
+    setAccount(status === 401 ? "signed-out" : "unavailable");
+    setNotice(status === 401
+      ? "Your session expired. Sign in again."
+      : "Security check failed. Refresh the page.");
   }, []);
-  
-    const user = typeof account === "object" ? account : null;
 
-  const accountPanel = (
-    <section
-      className={user?.connected ? "connected-account" : undefined}
-      aria-labelledby="account"
-      aria-busy={busy}
-    >
-      <p className="label">Google Workspace</p>
+  const user = typeof account === "object" ? account : null;
 
-      {user?.connected ? (
-        <h2 id="account">Account connected</h2>
-      ) : (
-        <h1 id="account">
-          {account === "checking"
-            ? "Checking your account…"
+  if (account === "signed-out") {
+    return <LandingPage notice={notice} />;
+  }
+
+  if (!user?.connected) {
+    return (
+      <ConnectionScreen
+        state={
+          account === "checking"
+            ? "checking"
             : account === "unavailable"
-              ? "Account status unavailable"
-              : "Connect your account"}
-        </h1>
-      )}
+              ? "unavailable"
+              : "disconnected"
+        }
+        notice={notice}
+        email={user?.email}
+        busy={busy}
+        onRefresh={() => location.reload()}
+        onReconnect={handleReconnect}
+        onDisconnect={handleDisconnect}
+      />
+    );
+  }
 
-      {!user?.connected && notice && (
+  return (
+    <WorkspaceShell
+      page={page}
+      onNavigate={setPage}
+      email={user.email}
+      disabled={busy}
+    >
+      {notice && (
         <p className="notice" role="status">
           {notice}
         </p>
       )}
 
-      {user && <p className="email">{user.email}</p>}
-
-      {account === "unavailable" && (
-        <button onClick={() => location.reload()}>
-          Refresh status
-        </button>
-      )}
-
-      {(user || account === "signed-out") && (
-        <>
+      <div className="integration-hub" hidden={page !== "integrations"}>
+        <section className="connected-account" aria-labelledby="account" aria-busy={busy}>
+          <p className="label">Google Workspace</p>
+          <h2 id="account">Account connected</h2>
+          <p className="email">{user.email}</p>
           <p>
-  WorkspaceAgent can read task spreadsheets, list meetings,
-  check availability, create Gmail drafts and propose
-  calendar changes. Spreadsheet write permission is optional,
-  and external writes require approval.
-</p>
-
+            WorkspaceAgent can read task spreadsheets, list meetings,
+            check availability, create Gmail drafts and propose
+            calendar changes. Spreadsheet write permission is optional,
+            and external writes require approval.
+          </p>
           <p>
             Google grants broader permissions, including sending
             email. WorkspaceAgent has no email sending feature.
           </p>
-
           <div className="controls">
-            {!user?.connected && !busy && (
-              <>
-  <a className="primary" href="/api/auth/google">
-    {user
-      ? "Reconnect Google account"
-      : "Connect Google account"}
-  </a>
-
-  <a href="/api/auth/google?sheet_write=true">
-    Connect with spreadsheet write access
-  </a>
-</>
-            )}
-
-            {user && (
-              <button
-                disabled={busy}
-                onClick={handleDisconnect}
-              >
-                {busy ? "Disconnecting…" : "Disconnect"}
-              </button>
-            )}
+            <button disabled={busy} onClick={handleDisconnect}>
+              {busy ? "Disconnecting…" : "Disconnect"}
+            </button>
           </div>
-
-          {user && (
-            <p className="fine">
-              Disconnect removes credentials from WorkspaceAgent.
-              To revoke access at Google, visit{" "}
-              <a
-                href="https://myaccount.google.com/connections"
-                target="_blank"
-                rel="noopener noreferrer"
-              >
-                Google Account connections
-              </a>.
-            </p>
-          )}
-        </>
-      )}
-    </section>
-  );
-
-  const serviceStatus = (
-    <aside aria-label="System status">
-      <Service name="FastAPI backend" online={backend} />
-      <Service name="PostgreSQL database" online={database} />
-    </aside>
-  );
-
-  if (user?.connected) {
-    return (
-      <WorkspaceShell
-        page={page}
-        onNavigate={setPage}
-        email={user.email}
-        disabled={busy}
-      >
-        {notice && (
-          <p className="notice" role="status">
-            {notice}
+          <p className="fine">
+            Disconnect removes credentials from WorkspaceAgent.
+            To revoke access at Google, visit{" "}
+            <a
+              href="https://myaccount.google.com/connections"
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              Google Account connections
+            </a>.
           </p>
-        )}
+        </section>
 
-       <div
-  className="integration-hub"
-  hidden={page !== "integrations"}
->
-  {accountPanel}
+        <IntegrationHub
+          account={user}
+          busy={busy}
+          onReconnect={handleReconnect}
+        />
 
-  <IntegrationHub
-  account={user}
-  busy={busy}
-  onReconnect={handleReconnect}
-/>
+        <aside aria-label="System status">
+          <Service name="FastAPI backend" online={backend} />
+          <Service name="PostgreSQL database" online={database} />
+        </aside>
+      </div>
 
-  {serviceStatus}
-</div>
-
-        {!busy && (
-          <WorkflowDashboard
-  page={page}
-  onOpenHistory={() => setPage("history")}
-  onOpenWorkspace={() => setPage("workspace")}
-  onAuthFailure={handleAuthFailure}
-/>
-        )}
-      </WorkspaceShell>
-    );
-  }
-
-  return (
-    <main className="auth-screen">
-      <header>
-        <svg
-          viewBox="0 0 32 36"
-          width="32"
-          height="36"
-          aria-hidden="true"
-        >
-          <path d="M16 2 29 7v10q0 10-13 17Q3 27 3 17V7Z" />
-          <path d="m10 17 4 4 8-9" />
-        </svg>
-        WorkspaceAgent
-      </header>
-
-      {accountPanel}
-      {serviceStatus}
-    </main>
+      {!busy && (
+        <WorkflowDashboard
+          page={page}
+          onOpenHistory={() => setPage("history")}
+          onOpenWorkspace={() => setPage("workspace")}
+          onAuthFailure={handleAuthFailure}
+        />
+      )}
+    </WorkspaceShell>
   );
 }
